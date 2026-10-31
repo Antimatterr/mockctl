@@ -1,0 +1,4 @@
+node_modules/
+# Build output (embedded into the Go binary); .gitkeep keeps the folder for go:embed.
+dist/*
+!dist/.gitkeep
