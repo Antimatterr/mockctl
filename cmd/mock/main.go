@@ -87,7 +87,7 @@ func newRoot() *cobra.Command {
 	add("scen", statusCmd(), mocksCmd())
 	add("traffic", logCmd(), flowCmd(), watchCmd(), changesCmd())
 	add("held", pendingCmd(), showCmd(), editCmd(), resumeCmd(), killCmd(), waitCmd())
-	add("setup", setupCmd(), modeCmd(), serveCmd(), restartCmd(), openCmd())
+	add("setup", setupCmd(), modeCmd(), serveCmd(), restartCmd(), openCmd(), mcpCmd())
 	return root
 }
 

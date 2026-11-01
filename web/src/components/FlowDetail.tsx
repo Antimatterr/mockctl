@@ -32,6 +32,7 @@ import {
   statusClass,
 } from '../util';
 import { Badges } from './common';
+import { DetailResizer, detailShare } from './DetailResizer';
 import { DiffView } from './DiffView';
 import { MatchFields, RequestCopyFields, ResponseFields } from './fields';
 import { MessageView } from './MessageView';
@@ -78,7 +79,8 @@ function DetailPane(props: { id: string }) {
   const rules = () => (s()?.rules ?? []).map(ruleName).join(', ');
 
   return (
-    <section id="detail" aria-label="Flow detail">
+    <section id="detail" aria-label="Flow detail" style={{ 'flex-basis': `${detailShare() * 100}%` }}>
+      <DetailResizer />
       <div class="dhead">
         <b class="mono">{s()?.method}</b>
         <span class="mono grow ell" title={s()?.url}>

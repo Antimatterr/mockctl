@@ -4,6 +4,7 @@
 Everything is a **mock**: a pasted response, a request change, or a pause. There are no scenario/YAML files. The user sees and toggles the same mocks in the dashboard.
 
 ## Using it (from any repo)
+- If the `mock` MCP tools are available (`mcp__mock__*`), prefer them to the CLI: same operations, typed JSON in and out. Set up with `claude mcp add --scope user mock -- "$(command -v mock)" mcp`. They don't cover macOS settings (proxy, trust, mode) or the background service; use the CLI for those, after asking.
 - `gomock` prints every command with its description; start there if unsure which command fits.
 - Start with `mock status`. If serve isn't running, run `mock restart` (or `mock setup agent` if no agent is installed).
 - Return a pasted response:
@@ -40,3 +41,4 @@ Everything is a **mock**: a pasted response, a request change, or a pause. There
   `make web-dev` + `mock open --dev` gives hot reload against the running `mock serve`. `make test` also runs the dashboard's typecheck and Vitest tests.
 - Dashboard rules: the page's CSP blocks static `style="…"` in JSX (use classes; dynamic `style={{…}}` is fine); keep the traffic table virtualized, so only visible rows exist.
 - The API contract is `docs/api.md`; keep it in sync with `internal/control`.
+- `mock mcp` (`cmd/mock/mcp.go`) must not offer tools that change macOS (proxy, trust, mode, agent), keep credentials or create sign-in links; `TestMCPToolSet` checks the tool list. A new API operation Claude needs gets a tool there too.

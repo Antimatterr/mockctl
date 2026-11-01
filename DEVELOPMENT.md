@@ -12,7 +12,7 @@ Go alone still builds and tests everything except the dashboard: a binary built 
 ## Where things are
 
 ```
-cmd/mock/            CLI commands and `mock serve`; reference.go builds the `gomock` listing
+cmd/mock/            CLI commands and `mock serve`; reference.go builds the `gomock` listing; mcp.go is `mock mcp` (MCP tools over the same API)
 internal/engine      the proxy (goproxy): decrypt or tunnel, apply mocks, pause, log traffic
 internal/uimocks     the mocks store (state/mocks.json) → rules
 internal/rules       matching on method, host and path globs

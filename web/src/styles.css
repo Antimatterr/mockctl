@@ -168,7 +168,14 @@ button.mocked { color: var(--purple); border-color: color-mix(in srgb, var(--pur
 .row.sel { background: var(--sel); }
 
 /* flow detail drawer */
-#detail { flex: 0 0 52%; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-top: 2px solid var(--blue); }
+#detail { flex: 0 0 52%; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+/* the pane's top edge: a 2px line with a taller grab area (DetailResizer.tsx) */
+.resizer {
+  flex: none; height: 8px; cursor: row-resize; touch-action: none;
+  background: linear-gradient(var(--blue), var(--blue)) center / 100% 2px no-repeat;
+}
+.resizer:hover, .resizer:focus-visible, .resizer.dragging { background-size: 100% 4px; outline: none; }
+body.resizing, body.resizing * { cursor: row-resize !important; user-select: none; }
 .dhead { display: flex; align-items: center; gap: 8px; padding: 6px 10px 2px; }
 .dsub { padding: 0 10px 4px; color: var(--muted); overflow-wrap: anywhere; }
 .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }

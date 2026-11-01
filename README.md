@@ -93,7 +93,7 @@ Notes:
 ## Using the dashboard (`mock open`)
 
 1. Use the app. Its requests appear under **Traffic**; "hide static" hides JS, CSS and images.
-2. Click a request, open the **Response** tab and switch on **Mock this**. You get an editor prefilled with the real response. Paste or edit it, adjust **Match** (method, host, path), and **Save response mock**.
+2. Click a request to open its details below the table (drag the pane's top edge to resize it; double-click the edge to reset). Open the **Response** tab and switch on **Mock this**. You get an editor prefilled with the real response. Paste or edit it, adjust **Match** (method, host, path), and **Save response mock**.
 3. To change what is *sent*, do the same on the **Request** tab. Only your edits are applied, so live cookies and auth tokens are never frozen into the mock.
 4. To edit a request by hand while it is in flight, click **⏸ Pause these**. Matching flows wait in the **Held** panel until you edit and resume them, or kill them (the client then sees a network failure). Held flows release themselves after 5 minutes.
 5. The **Mocks** list on the left switches mocks on and off; click a mock to edit it, or use **+ New** for a URL you have not seen yet.
@@ -127,6 +127,22 @@ mock edit 7 --json-set 'resources[0].isHibernated=true' --set-header 'X-Test: 1'
 mock edit 7 --status 503 --body '{"error":"maintenance"}'     # on a held response
 mock resume 7                   # or: mock kill 7
 ```
+
+## Using it from Claude Code (MCP)
+
+`mock mcp` is an MCP server, so Claude Code can use mock through typed tools instead of shell commands. Add it once:
+
+```sh
+claude mcp add --scope user mock -- "$(command -v mock)" mcp
+```
+
+- **Local only.** Claude Code starts `mock mcp` itself and talks to it over stdin/stdout. It opens no port; like the CLI, it uses mock serve's API on `127.0.0.1` with the token in `~/.mockctl/state`.
+- **What Claude can do:**
+  - Read: status, traffic (`list_flows`, `get_flow`), mocks and held flows, and recent changes.
+  - Change: add, update, switch or delete mocks; wait for a held flow, then edit, resume or kill it; change the watched hosts.
+- **What it can't do:** turn the macOS proxy on or off, trust a CA, switch modes, manage the background service, keep credentials in the log, or sign in to the dashboard. Those stay with you, in a terminal.
+- **You stay in control.** Claude Code asks before each tool call unless you allow it, and you can allow just the read-only ones. Changes show in `mock changes` and as dashboard notices, made by `mock ← claude`.
+- **What leaves your Mac:** whatever Claude reads, a flow's bodies say, becomes part of the conversation and is sent to Anthropic. Cookie and authorization values are hidden as traffic is captured, but bodies are not. Bodies are cut to 16 KB unless Claude asks for more, and traffic lists carry no bodies.
 
 ## Troubleshooting
 

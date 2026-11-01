@@ -1,6 +1,6 @@
-import { render } from '@solidjs/testing-library';
+import { cleanup, render } from '@solidjs/testing-library';
 import { batch } from 'solid-js';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearView, flowIds, setFilters, upsertFlow } from '../store';
 import type { FlowSummary } from '../types';
 import { ROW_H, TrafficPanel } from './TrafficPanel';
@@ -51,6 +51,9 @@ function scrollBox(box: HTMLElement, top: number, height: number) {
 }
 
 const rowPaths = (el: HTMLElement) => [...el.querySelectorAll('.row')].map((r) => r.children[3].textContent);
+
+// Each test renders into the page; remove it afterwards (ids must stay unique).
+afterEach(cleanup);
 
 describe('TrafficPanel', () => {
   it('renders only the rows in view, however many flows there are', () => {
