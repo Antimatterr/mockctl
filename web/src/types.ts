@@ -91,6 +91,14 @@ export interface Group {
 
 export type MockInput = Partial<Omit<Mock, 'id' | 'hits' | 'shadowed_by'>>;
 
+/** Where macOS sends web traffic: "direct" or host:port. */
+export interface MacOSProxy {
+  https: string;
+  http: string;
+  to_mock: boolean;
+  http_to_mock: boolean;
+}
+
 export interface Status {
   version: string;
   started_at: string;
@@ -103,6 +111,7 @@ export interface Status {
   mocks_total: number;
   mocks_enabled: number;
   ports_held_by?: string;
+  macos_proxy?: MacOSProxy;
   /** Hosts whose clients refused mock's certificate (pinned apps, VPN clients). */
   refused?: { host: string; count: number; reason: string; passed_through: boolean }[];
 }

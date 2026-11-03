@@ -28,7 +28,19 @@ standalone mode:  Browser / app ────────────────
 
 Requires macOS. Charles is optional.
 
-**From the release file** (`mockctl-vX.Y.Z-darwin-universal.tar.gz`: one binary for Apple silicon and Intel). Run these in the folder that has the file:
+**From the release file** (`mockctl-vX.Y.Z-darwin-universal.tar.gz`: one binary for Apple silicon and Intel). Put
+`install.sh` (from the same release) next to it, for example both in Downloads, and run:
+
+```sh
+cd ~/Downloads
+sh install.sh
+```
+
+It checks the file against `checksums.txt` when that is there too, installs `mock` in `~/.local/bin` (adding it to your
+PATH if needed), and then runs `mock setup` on a first install, or restarts mock's background service on an update.
+`sh install.sh --help` lists its options.
+
+Or by hand, in the folder that has the file:
 
 ```sh
 mkdir -p ~/.local/bin /tmp/mockctl
@@ -69,6 +81,9 @@ That reinstalls the background service and waits for mock. If macOS needs to ask
 | 4 | Point macOS's HTTPS proxy at mock (the previous setting is saved) | `mock setup proxy --on` (see first: `--dry-run`) | `mock setup proxy --off` |
 
 Notes:
+- **On and off from the dashboard:** in standalone mode the status bar has a **traffic → mock** switch that does what
+  `mock setup proxy --on` and `--off` do, with the same safety checks; off puts back your settings from before mock.
+  If macOS wants admin rights for the change, it shows its own password dialog.
 - **Step 4** may ask for your password, because macOS can require admin rights to change the proxy. It refuses to start while mock isn't answering or its certificate isn't trusted, because either would break browsing. It changes only real network interfaces (Wi-Fi, Ethernet, …), never VPN services.
 - **`mock setup proxy --off`** brings back the settings from before mock, except a proxy on this Mac that nothing listens on anymore (such as Charles's 127.0.0.1:8888 after Charles quit): that goes direct. Afterwards no network service points at mock, even if the saved settings are gone.
 - **Plain HTTP goes direct** by default, so only `https://` sites can be mocked. To mock plain `http://` sites too, run `mock setup proxy --http on`, and `mock setup proxy --http off` when you're done; whatever holds mock's port can read and change plain HTTP, so direct is safer. For a one-off, point a single tool at mock instead: `curl -x 127.0.0.1:8899 http://…`.

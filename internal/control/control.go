@@ -48,6 +48,11 @@ type Server struct {
 	PortsHeldBy string
 	// Logf, if set, logs every change made through the API and who made it.
 	Logf func(format string, args ...any)
+	// MacOSProxy reports where macOS sends traffic; SetMacOSProxy points its
+	// HTTPS proxy at mock, or puts back the settings from before mock, and
+	// returns what changed. Nil: the dashboard can't change it.
+	MacOSProxy    func() MacOSProxy
+	SetMacOSProxy func(on bool) ([]string, error)
 
 	sess       *sessions
 	changes    changeLog
@@ -96,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/flows/{id}", s.flowGet)
 	api("DELETE /api/flows", func(*http.Request) (any, error) { return map[string]int{"cleared": s.Flows.Clear()}, nil })
 	api("POST /api/flows/{id}/pin", s.flowPin)
+	api("POST /api/macos-proxy", s.setMacOSProxy)
 	api("GET /api/pending", func(*http.Request) (any, error) { return map[string]any{"pending": s.Holds.List()}, nil })
 	api("GET /api/pending/{id}", func(r *http.Request) (any, error) { return s.Holds.Get(r.PathValue("id")) })
 	api("POST /api/pending/{id}/edit", s.pendingEdit)
@@ -215,6 +221,14 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	http.ServeFileFS(w, r, s.Web, name)
 }
 
+// MacOSProxy is where macOS sends web traffic: "direct" or host:port.
+type MacOSProxy struct {
+	HTTPS      string `json:"https"`
+	HTTP       string `json:"http"`
+	ToMock     bool   `json:"to_mock"`      // HTTPS goes to mock
+	HTTPToMock bool   `json:"http_to_mock"` // plain HTTP too
+}
+
 type Status struct {
 	Version      string    `json:"version"`
 	ProxyAddr    string    `json:"proxy_addr"`
@@ -233,16 +247,23 @@ type Status struct {
 	Refused []engine.Refusal `json:"refused"`
 	// Dashboards counts the dashboards open right now.
 	Dashboards int64 `json:"dashboards"`
-	Pinned     int   `json:"pinned"` // pinned flows
+	// MacOSProxy is where macOS sends traffic (absent when not known).
+	MacOSProxy *MacOSProxy `json:"macos_proxy,omitempty"`
+	Pinned     int         `json:"pinned"` // pinned flows
 }
 
 func (s *Server) status(*http.Request) (any, error) {
 	total, enabled := s.Mocks.Counts()
+	var mp *MacOSProxy
+	if s.MacOSProxy != nil {
+		p := s.MacOSProxy()
+		mp = &p
+	}
 	return Status{
 		Version: s.Version, ProxyAddr: s.ProxyAddr, ControlAddr: s.ControlAddr, PortsHeldBy: s.PortsHeldBy, Upstream: s.Upstream, CA: s.CA,
 		Mode: s.Settings.Get().Mode, StartedAt: s.Started, Pending: s.Holds.Count(), Flows: s.Flows.Total(),
 		Watching: s.Engine.Watching(), MocksTotal: total, MocksEnabled: enabled, Refused: s.Engine.Refused(),
-		Dashboards: s.dashboards.Load(), Pinned: s.Flows.Pinned(),
+		Dashboards: s.dashboards.Load(), Pinned: s.Flows.Pinned(), MacOSProxy: mp,
 	}, nil
 }
 
@@ -393,6 +414,42 @@ func (s *Server) flowGet(r *http.Request) (any, error) {
 		return nil, fmt.Errorf("%w: flow %s is not in the log", errNotFound, r.PathValue("id"))
 	}
 	return d, nil
+}
+
+// setMacOSProxy turns the macOS proxy to mock on or off, in standalone mode
+// only: in Charles mode Charles is the proxy, and before a mode is chosen (a
+// dev server, say) mock must not repoint the Mac.
+func (s *Server) setMacOSProxy(r *http.Request) (any, error) {
+	var b struct {
+		On *bool `json:"on"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	if b.On == nil {
+		return nil, badRequest(`send {"on": true} or {"on": false}`)
+	}
+	if s.SetMacOSProxy == nil {
+		return nil, badRequest("this mock serve can't change the macOS proxy")
+	}
+	switch mode := s.Settings.Get().Mode; mode {
+	case settings.ModeStandalone:
+	case settings.ModeCharles:
+		return nil, badRequest("in Charles mode Charles is the macOS proxy and forwards to mock; switch modes with `mock mode standalone`")
+	default:
+		return nil, badRequest("no mode is chosen yet: run `mock setup` in a terminal")
+	}
+	changed, err := s.SetMacOSProxy(*b.On)
+	if s.Bus != nil {
+		s.Bus.Publish("status", struct{}{}) // every dashboard shows the new state
+	}
+	if err != nil {
+		return nil, badRequest("%v", err)
+	}
+	if changed == nil {
+		changed = []string{}
+	}
+	return map[string]any{"on": *b.On, "changed": changed, "macos_proxy": s.MacOSProxy()}, nil
 }
 
 func (s *Server) flowPin(r *http.Request) (any, error) {

@@ -137,6 +137,7 @@ await step('signs in and goes live', async () => {
   errors.length = 0; // the 401 of the locked page is expected
   await page.waitForSelector('.conn.live', { timeout: 5000 });
   check('signs in and goes live', true);
+  await waitText('#bar', `127.0.0.1:${PROXY_PORT}`).catch(() => {});
   check('status bar shows the proxy', (await text('#bar')).includes(`127.0.0.1:${PROXY_PORT}`), await text('#bar'));
 });
 
@@ -455,6 +456,9 @@ await step('a group of two versions', async () => {
   await add('V1', false);
   const sw = `#mocks li[data-group="${g.id}"] > .ghead .switch`;
   await page.waitForSelector(sw, { timeout: 3000 });
+  // The group arrives before its mocks (two calls): wait for both.
+  await page.waitForFunction((id) => document.querySelectorAll(`#mocks li[data-group="${id}"] li[data-mock]`).length === 2, { timeout: 3000 }, g.id);
+  await page.waitForFunction((s) => document.querySelector(`${s} input`)?.checked, { timeout: 3000 }, sw).catch(() => {});
   const checked = () => page.$eval(`${sw} input`, (i) => i.checked);
   check('the group switch is on while one of its mocks is', await checked());
   await page.click(sw);
@@ -470,6 +474,17 @@ await step('a group of two versions', async () => {
   check('…so nothing in it is left unable to answer', !(await page.$(`#mocks li[data-group="${g.id}"] .shadow-note`)));
   await apiCall('DELETE', `/api/groups/${g.id}`);
   for (const m of ms) await apiCall('DELETE', `/api/mocks/${m.id}`);
+});
+
+// Shown only, never clicked: a click would really repoint this Mac's proxy.
+await step('the traffic switch', async () => {
+  check('no switch before a mode is chosen (a dev server never repoints the Mac)', !(await page.$('#bar .traffic-chip')));
+  await apiCall('PUT', '/api/settings', { mode: 'standalone' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#bar .traffic-chip', { timeout: 5000 });
+  const chip = await page.$eval('#bar .traffic-chip', (c) => ({ text: c.textContent, checked: c.querySelector('input').checked, title: c.title }));
+  check('standalone: the status bar shows where traffic goes', chip.text.includes('traffic direct') && !chip.checked && chip.title.includes('mock setup proxy --on'), JSON.stringify(chip));
+  await apiCall('PUT', '/api/settings', { mode: '' });
 });
 
 const csp = await page.evaluate(() => window.__csp);

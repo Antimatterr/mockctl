@@ -1,8 +1,50 @@
-import { Show } from 'solid-js';
+import { createSignal, Match, Show, Switch } from 'solid-js';
+import { api } from '../api';
 import { pending } from '../held';
-import { conn, status } from '../store';
-import { guard } from '../toast';
+import { conn, loadStatus, status } from '../store';
+import { guard, toast } from '../toast';
+import { Toggle } from './common';
 import { openWatchDialog } from './WatchDialog';
+
+/**
+ * Whether this Mac's traffic goes to mock: a switch in standalone mode (what
+ * `mock setup proxy --on` / `--off` do). Off puts back the proxy settings
+ * from before mock. macOS may show its password dialog.
+ */
+function TrafficSwitch() {
+  const [busy, setBusy] = createSignal(false);
+  const mp = () => status()?.macos_proxy;
+  const flip = async (on: boolean) => {
+    setBusy(true);
+    try {
+      await api('/api/macos-proxy', { on });
+      toast(on ? 'This Mac now sends HTTPS to mock.' : "Traffic no longer goes to mock: this Mac's proxy settings are back as they were before.", 'ok');
+    } finally {
+      setBusy(false);
+      await loadStatus().catch(() => {});
+    }
+  };
+  return (
+    <Switch>
+      <Match when={status()?.mode === 'standalone' && mp()}>
+        {(p) => (
+          <span
+            class="chip traffic-chip"
+            classList={{ on: p().to_mock }}
+            title={
+              p().to_mock
+                ? `macOS sends HTTPS to mock (${p().https})${p().http_to_mock ? ', and plain HTTP too' : '; plain HTTP goes direct'}.\nSwitch off to put back the proxy settings from before mock (mock setup proxy --off).`
+                : `macOS doesn't send traffic to mock (HTTPS: ${p().https}).\nSwitch on to send HTTPS to mock (mock setup proxy --on). macOS may ask for your password.`
+            }
+          >
+            <Toggle checked={p().to_mock} disabled={busy()} label="Send this Mac's traffic to mock" onChange={(v) => guard(flip(v))} />
+            {busy() ? 'waiting for macOS…' : p().to_mock ? 'traffic → mock' : p().https === 'direct' ? 'traffic direct' : `traffic → ${p().https}`}
+          </span>
+        )}
+      </Match>
+    </Switch>
+  );
+}
 
 const MODES: Record<string, [string, string]> = {
   charles: ['via Charles', 'Charles is the system proxy and forwards to mock.'],
@@ -49,6 +91,7 @@ export function StatusBar() {
       <span class="chip" title={`${mode()?.[1] ?? 'No mode chosen yet.'}\nChange it in a terminal: mock mode charles | mock mode standalone`}>
         {mode()?.[0] ?? 'mode not set'}
       </span>
+      <TrafficSwitch />
       <Show when={status()?.refused?.length}>
         <span
           class="chip warn-chip"

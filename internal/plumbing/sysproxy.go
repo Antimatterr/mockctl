@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/term"
 	"net"
 	"os"
 	"os/exec"
@@ -130,12 +131,16 @@ func GetServiceProxy(service string) (ServiceProxy, error) {
 }
 
 // networksetup runs a changing networksetup command. macOS may require
-// admin rights for that; then it is re-run through sudo, which asks for the
-// password in the terminal.
+// admin rights for that; then it is re-run with them: through sudo, which
+// asks for the password in the terminal, or (with no terminal, as in mock
+// serve when the dashboard asks) through macOS's own password dialog.
 func networksetup(args ...string) error {
 	out, err := exec.Command("networksetup", args...).CombinedOutput()
 	if err == nil && !strings.Contains(string(out), "Error") {
 		return nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return networksetupAsAdmin(args, strings.TrimSpace(string(out)))
 	}
 	cmd := exec.Command("sudo", append([]string{"-p", "Password to change the macOS proxy settings: ", "networksetup"}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -143,6 +148,35 @@ func networksetup(args ...string) error {
 		return fmt.Errorf("networksetup %s: %s (sudo: %v)", strings.Join(args, " "), strings.TrimSpace(string(out)), serr)
 	}
 	return nil
+}
+
+// networksetupAsAdmin runs networksetup as an administrator through macOS's
+// password dialog (osascript's "with administrator privileges").
+func networksetupAsAdmin(args []string, firstErr string) error {
+	script := "do shell script " + appleString(shellCommand(append([]string{"/usr/sbin/networksetup"}, args...))) +
+		" with administrator privileges with prompt " + appleString("mock wants to change the macOS proxy settings.")
+	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+	switch {
+	case err == nil:
+		return nil
+	case strings.Contains(string(out), "-128"): // User canceled.
+		return fmt.Errorf("macOS asked for an administrator password to change the proxy, and it was cancelled")
+	}
+	return fmt.Errorf("networksetup %s: %s (as administrator: %s)", strings.Join(args, " "), firstErr, strings.TrimSpace(string(out)))
+}
+
+// shellCommand quotes each argument for /bin/sh.
+func shellCommand(args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(q, " ")
+}
+
+// appleString is s as an AppleScript string literal.
+func appleString(s string) string {
+	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
 }
 
 func setProxy(service, flag, stateFlag string, p ProxySetting) error {
@@ -372,17 +406,32 @@ func hasService(list []ServiceProxy, svc string) bool {
 // or "HTTPS"), as resolved for the primary network service, e.g.
 // "127.0.0.1:8888". It returns "" when that traffic goes direct.
 func systemProxy(kind string) string {
+	return proxyFrom(scutilProxy(), kind)
+}
+
+// SystemProxies reports where macOS sends HTTPS and plain-HTTP traffic
+// ("" = direct), with one call to scutil.
+func SystemProxies() (https, http string) {
+	vals := scutilProxy()
+	return proxyFrom(vals, "HTTPS"), proxyFrom(vals, "HTTP")
+}
+
+func scutilProxy() map[string]string {
+	vals := map[string]string{}
 	out, err := exec.Command("scutil", "--proxy").Output()
 	if err != nil {
-		return ""
+		return vals
 	}
-	vals := map[string]string{}
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
 		if k, v, ok := strings.Cut(sc.Text(), ":"); ok {
 			vals[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
+	return vals
+}
+
+func proxyFrom(vals map[string]string, kind string) string {
 	if vals[kind+"Enable"] != "1" {
 		return ""
 	}

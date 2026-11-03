@@ -133,6 +133,18 @@ func serve(ctx context.Context, o serveOptions) error {
 		Holds: holds, Flows: flows, Engine: eng, Mocks: mocks, Bus: bus, Web: web.Dist(),
 		Settings: cfg, ApplyWatch: watcher.apply, CharlesHosts: watcher.charlesHosts,
 		Token: token, Version: version, ProxyAddr: proxyAddr, ControlAddr: controlAddr,
+		MacOSProxy: func() control.MacOSProxy { return macOSProxyState(proxyAddr) },
+		SetMacOSProxy: func(on bool) ([]string, error) {
+			host, p, _ := net.SplitHostPort(proxyAddr)
+			port, _ := strconv.Atoi(p)
+			if !on {
+				return macOSProxyOff(host, port)
+			}
+			if err := caReadyForTraffic(); err != nil { // mock answers: this is it
+				return nil, err
+			}
+			return pointMacOSAtMock(host, port, plumbing.WebDefault)
+		},
 		Upstream: upstream, CA: ca.Leaf.Subject.CommonName, Started: time.Now(), PortsHeldBy: heldBy, Logf: logger.Printf,
 	}
 
@@ -187,6 +199,12 @@ func serve(ctx context.Context, o serveOptions) error {
 	controlSrv.Shutdown(shut)
 	proxySrv.Shutdown(shut)
 	return serveErr
+}
+
+// macOSProxyState is where macOS sends traffic now, and whether that is mock.
+func macOSProxyState(proxyAddr string) control.MacOSProxy {
+	https, http := plumbing.SystemProxies()
+	return control.MacOSProxy{HTTPS: orDirect(https), HTTP: orDirect(http), ToMock: https == proxyAddr, HTTPToMock: http == proxyAddr}
 }
 
 // hostWatcher keeps the engine's watched hosts in sync with the settings

@@ -32,7 +32,7 @@ Everything is a **mock**: a pasted response, a request change, or a pause. There
 
 ## Ask before
 - `mock setup charles --apply|--disable|--restore` and `mock setup uninstall`: these quit Charles, and the user loses the unsaved session.
-- `mock mode …`, `mock setup proxy --on|--off|--http on|off`, `mock setup trust`: these change macOS settings. Add `--dry-run` to preview `mock setup proxy`.
+- `mock mode …`, `mock setup proxy --on|--off|--http on|off`, `mock setup trust`: these change macOS settings. Add `--dry-run` to preview `mock setup proxy`. (The user can also flip the proxy with the dashboard's **traffic → mock** switch, which calls `POST /api/macos-proxy`; never call that endpoint yourself.)
 - `mock setup agent --uninstall`, or deleting or switching off mocks the user made.
 - Clearing the traffic log (`mock log --clear`, the `clear_traffic` tool): it deletes it for the dashboard too, and the user may be reading it.
 

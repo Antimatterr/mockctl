@@ -119,6 +119,12 @@ func describeChange(r *http.Request, body []byte, result any) string {
 		return "switched off mock " + name()
 	case "DELETE /api/mocks/{id}":
 		return "deleted mock " + id
+	case "POST /api/macos-proxy":
+		res, _ := result.(map[string]any)
+		if on, _ := res["on"].(bool); on {
+			return "pointed the macOS proxy at mock"
+		}
+		return "turned the macOS proxy to mock off (settings from before put back)"
 	case "PUT /api/mocks/layout":
 		return "rearranged the mocks (order and groups)"
 	case "POST /api/groups":

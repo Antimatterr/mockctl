@@ -4,10 +4,22 @@ import { now } from '../store';
 import { fmtLeft } from '../util';
 
 /** An on/off switch (a styled checkbox). */
-export function Toggle(props: { checked: boolean; onChange: (on: boolean) => void; title?: string; label?: string }) {
+export function Toggle(props: { checked: boolean; onChange: (on: boolean) => void; title?: string; label?: string; disabled?: boolean }) {
   return (
-    <label class="switch" title={props.title}>
-      <input type="checkbox" checked={props.checked} aria-label={props.label} onChange={(e) => props.onChange(e.currentTarget.checked)} />
+    <label class="switch" classList={{ busy: !!props.disabled }} title={props.title}>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        aria-label={props.label}
+        onChange={(e) => {
+          const want = e.currentTarget.checked;
+          // The switch shows the state, not the click: it moves when the state does
+          // (at once for an optimistic change, later for a slow one, never for a failed one).
+          e.currentTarget.checked = props.checked;
+          props.onChange(want);
+        }}
+      />
       <span />
     </label>
   );

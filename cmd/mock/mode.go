@@ -202,7 +202,7 @@ func proxyOn(web plumbing.WebChoice) error {
 	if err := readyForTraffic(host, port); err != nil {
 		return err
 	}
-	changed, err := plumbing.PointMacOSAt(host, port, web, statePath("proxy-backup.json"))
+	changed, err := pointMacOSAtMock(host, port, web)
 	for _, c := range changed {
 		fmt.Println("  " + c)
 	}
@@ -218,6 +218,12 @@ func proxyOn(web plumbing.WebChoice) error {
 	return nil
 }
 
+// pointMacOSAtMock points macOS's HTTPS proxy (and plain HTTP, per web) at
+// mock, saving the settings from before; the caller has checked it is safe.
+func pointMacOSAtMock(host string, port int, web plumbing.WebChoice) ([]string, error) {
+	return plumbing.PointMacOSAt(host, port, web, statePath("proxy-backup.json"))
+}
+
 // readyForTraffic refuses to point macOS at mock while that would break
 // browsing: mock must answer on its proxy port, and its certificate must be
 // trusted (or every watched HTTPS site fails).
@@ -227,6 +233,12 @@ func readyForTraffic(host string, port int) error {
 		return fmt.Errorf("mock serve isn't answering on %s, so macOS would send your traffic nowhere.\n"+
 			"Start it first: `mock restart` (or `mock setup agent`), then check with `mock status`", addr)
 	}
+	return caReadyForTraffic()
+}
+
+// caReadyForTraffic refuses while mock's certificate isn't trusted: every
+// watched HTTPS site would fail.
+func caReadyForTraffic() error {
 	ca, err := loadCACert(statePath("ca.pem"))
 	if err != nil {
 		return err
@@ -243,7 +255,7 @@ func readyForTraffic(host string, port int) error {
 // go direct, so browsing works afterwards.
 func proxyOff() error {
 	host, port := mockProxy()
-	changed, err := plumbing.MacOSProxyOff(statePath("proxy-backup.json"), plumbing.ProxySetting{Enabled: true, Server: host, Port: port})
+	changed, err := macOSProxyOff(host, port)
 	for _, c := range changed {
 		fmt.Println("  " + c)
 	}
@@ -251,6 +263,10 @@ func proxyOff() error {
 		fmt.Println("  nothing to change: no network service sends traffic to mock or to a dead local proxy")
 	}
 	return err
+}
+
+func macOSProxyOff(host string, port int) ([]string, error) {
+	return plumbing.MacOSProxyOff(statePath("proxy-backup.json"), plumbing.ProxySetting{Enabled: true, Server: host, Port: port})
 }
 
 // stopTrafficFirst refuses actions that would break HTTPS while macOS sends traffic to mock.

@@ -8,7 +8,7 @@ SIGN    := codesign --force --sign - --options runtime
 OWNER   ?= Antimatterr
 TAP_DIR ?= ../homebrew-tap
 
-.PHONY: build install test test-go test-web web web-dev restart release formula
+.PHONY: build install install-release test test-go test-web web web-dev restart release formula
 
 # The dashboard (web/: SolidJS + TypeScript + Vite) is built into web/dist,
 # which the Go binary embeds. It is rebuilt only when its sources change.
@@ -68,7 +68,23 @@ release:
 	lipo -create -output dist/universal/mock dist/mock-arm64 dist/mock-amd64
 	$(SIGN) dist/universal/mock
 	tar -C dist/universal -czf dist/mockctl-$(TAG)-darwin-universal.tar.gz mock
+	cp scripts/install.sh dist/install.sh
 	cd dist && shasum -a 256 mockctl-$(TAG)-darwin-universal.tar.gz > checksums.txt && cat checksums.txt
+
+# Installs the release archive from dist/ the way a teammate would (README →
+# Install → "From the release file"), then reinstalls the background service
+# with it: to try the exact file before publishing it. `make install` goes back
+# to a build of the working tree.
+#   make install-release TAG=v0.3.0
+install-release:
+	@test -n "$(TAG)" || (echo "usage: make install-release TAG=v0.3.0" && exit 1)
+	@test -f dist/mockctl-$(TAG)-darwin-universal.tar.gz || (echo "no dist/mockctl-$(TAG)-darwin-universal.tar.gz: run make release TAG=$(TAG) first" && exit 1)
+	rm -rf /tmp/mockctl-release && mkdir -p /tmp/mockctl-release $(dir $(BIN))
+	tar -xzf dist/mockctl-$(TAG)-darwin-universal.tar.gz -C /tmp/mockctl-release
+	mv -f /tmp/mockctl-release/mock $(BIN)
+	ln -sf $(notdir $(BIN)) $(dir $(BIN))gomock
+	$(BIN) --version
+	$(BIN) setup agent
 
 # Writes Formula/mockctl.rb for the archive in dist/ into the tap checkout.
 #   make formula TAG=v0.1.0 [OWNER=<github user>] [TAP_DIR=../homebrew-tap]

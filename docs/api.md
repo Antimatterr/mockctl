@@ -152,7 +152,12 @@ JSON paths use dots, with `[n]` for an array index and `[*]` for every element. 
 |---|---|---|
 | GET | `/api/status` | `{version, mode, proxy_addr, control_addr, ports_held_by, upstream, ca, started_at, pending, flows, watching: [host patterns], mocks_total, mocks_enabled, pinned}`; `ports_held_by` is `launchd` (the LaunchAgent holds the ports, so a crash can't free them) or `mock`; `refused` lists hosts whose clients refused mock's certificate: `[{host, count, reason, last, passed_through}]` (watched hosts are passed through after two refusals, until mock restarts) |
 
-`mode` is `charles`, `standalone`, or `""` before `mock setup` has run.
+`mode` is `charles`, `standalone`, or `""` before `mock setup` has run. `macos_proxy` says where macOS sends web
+traffic: `{https, http, to_mock, http_to_mock}`, each address `direct` or `host:port`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/macos-proxy` | `{on: bool}` | `{on, changed: [what changed], macos_proxy}`: what `mock setup proxy --on`/`--off` do (on refuses while mock's certificate isn't trusted; off puts back the settings from before mock). Standalone mode only: 400 in Charles mode or before a mode is chosen. macOS may show its password dialog, so the call can take as long as the user does. A `status` event follows. Not offered to the MCP tools |
 
 ### Settings
 

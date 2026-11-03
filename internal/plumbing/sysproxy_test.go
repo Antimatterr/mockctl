@@ -2,7 +2,10 @@ package plumbing
 
 import (
 	"net"
+	"os/exec"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +117,28 @@ func TestUsableDropsMockAndDeadLocalProxies(t *testing.T) {
 		if got := usable(c.in, mock); got != c.out {
 			t.Errorf("%s: usable(%s) = %s, want %s", c.name, c.in, got, c.out)
 		}
+	}
+}
+
+// Arguments reach networksetup unchanged through the shell and AppleScript
+// quoting of the password-dialog path, whatever a service is called.
+func TestAdminQuoting(t *testing.T) {
+	args := []string{"-setsecurewebproxy", `USB "LAN" it's \1 $HOME`, "127.0.0.1", "8899"}
+	// The shell splits the command back into the same arguments.
+	out, err := exec.Command("sh", "-c", `printf '%s\n' `+shellCommand(args)).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !slices.Equal(got, args) {
+		t.Errorf("shell gave %q, want %q", got, args)
+	}
+	// AppleScript reads the string literal back as the same text.
+	cmd := shellCommand(args)
+	out, err = exec.Command("osascript", "-e", "return "+appleString(cmd)).Output()
+	if err != nil {
+		t.Fatalf("osascript: %v", err)
+	}
+	if got := strings.TrimSuffix(string(out), "\n"); got != cmd {
+		t.Errorf("AppleScript gave %q, want %q", got, cmd)
 	}
 }

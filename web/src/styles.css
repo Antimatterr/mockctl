@@ -306,3 +306,9 @@ button.ghost { border-color: transparent; background: none; color: var(--muted);
 .group.drop-into > .ghead, .nogroup.drop-into { outline: 2px dashed var(--blue); outline-offset: -2px; }
 .group.gdrop-before { box-shadow: inset 0 3px var(--blue); }
 .group.gdrop-after { box-shadow: inset 0 -3px var(--blue); }
+
+/* the traffic switch in the status bar (StatusBar.tsx) */
+.traffic-chip { display: inline-flex; align-items: center; gap: 6px; }
+.traffic-chip .switch { transform: scale(.85); }
+.traffic-chip.on { color: var(--green); font-weight: 600; }
+.switch.busy { opacity: .6; cursor: progress; }

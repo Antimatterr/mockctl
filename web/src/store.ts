@@ -328,5 +328,9 @@ export function connect() {
 
 export function start() {
   connect();
+  // The macOS proxy can change outside mock (System Settings, the CLI): check again when the page is looked at.
+  const recheck = () => document.visibilityState === 'visible' && conn() === 'live' && guard(loadStatus());
+  document.addEventListener('visibilitychange', recheck);
+  window.addEventListener('focus', recheck);
   setTimeout(() => everOpen || loadAll(), 1500); // don't wait forever if the event stream is slow to open
 }

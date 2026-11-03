@@ -556,3 +556,68 @@ func TestGroupsAPI(t *testing.T) {
 		}
 	}
 }
+
+// The dashboard's proxy switch: standalone mode only, through the hooks
+// mock serve provides, and recorded like every change.
+func TestMacOSProxySwitch(t *testing.T) {
+	s := newTestServer(t, "127.0.0.1:8890")
+	var calls []bool
+	state := MacOSProxy{HTTPS: "direct", HTTP: "direct"}
+	s.MacOSProxy = func() MacOSProxy { return state }
+	s.SetMacOSProxy = func(on bool) ([]string, error) {
+		calls = append(calls, on)
+		state.ToMock = on
+		if on {
+			state.HTTPS = "127.0.0.1:8899"
+			return []string{"Wi-Fi: HTTPS proxy → 127.0.0.1:8899"}, nil
+		}
+		state.HTTPS = "direct"
+		return nil, nil
+	}
+	h := s.Handler()
+	call := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8890/api/macos-proxy", strings.NewReader(body))
+		r.Host = "127.0.0.1:8890"
+		r.Header.Set("X-Mock-Token", testToken)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	// No mode chosen (a dev server): the Mac is never repointed.
+	if w := call(`{"on":true}`); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "mock setup") || len(calls) != 0 {
+		t.Fatalf("without a mode: %d %s (calls %v)", w.Code, w.Body.String(), calls)
+	}
+	s.Settings.Update(func(c *settings.Config) { c.Mode = settings.ModeCharles })
+	if w := call(`{"on":true}`); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Charles") || len(calls) != 0 {
+		t.Fatalf("in Charles mode: %d %s", w.Code, w.Body.String())
+	}
+	s.Settings.Update(func(c *settings.Config) { c.Mode = settings.ModeStandalone })
+	w := call(`{"on":true}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"to_mock":true`) || !strings.Contains(w.Body.String(), "Wi-Fi") {
+		t.Fatalf("on: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(`{"on":false}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"changed":[]`) {
+		t.Fatalf("off: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(`{}`); w.Code != http.StatusBadRequest {
+		t.Errorf("no value: %d", w.Code)
+	}
+	if !slices.Equal(calls, []bool{true, false}) {
+		t.Errorf("calls = %v", calls)
+	}
+	var st Status
+	json.Unmarshal(req(h, "GET", "/api/status", map[string]string{"X-Mock-Token": testToken}, nil).Body.Bytes(), &st)
+	if st.MacOSProxy == nil || st.MacOSProxy.ToMock {
+		t.Errorf("status macos_proxy = %+v", st.MacOSProxy)
+	}
+	var what []string
+	for _, c := range s.Changes() {
+		what = append(what, c.What)
+	}
+	for _, want := range []string{"pointed the macOS proxy at mock", "turned the macOS proxy to mock off (settings from before put back)"} {
+		if !slices.Contains(what, want) {
+			t.Errorf("change %q not recorded: %q", want, what)
+		}
+	}
+}
