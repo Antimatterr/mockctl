@@ -89,7 +89,7 @@ This replaces `dist/` with:
 - `dist/mockctl-v0.2.0-darwin-universal.tar.gz`, the file teammates get;
 - `dist/universal/mock`, one binary for Apple silicon and Intel;
 - `dist/checksums.txt`;
-- `dist/install.sh`, a copy of `scripts/install.sh`: attach it to the release next to the archive (README → Install).
+- `dist/install.sh` and `dist/uninstall.sh`, copies of `scripts/`: attach them to the release next to the archive (README → Install, Uninstall).
 
 To try that exact file on your Mac before publishing it, `make install-release TAG=v0.2.0` installs it the way a
 teammate would (README → Install → "From the release file") and reinstalls the background service with it (macOS asks
@@ -102,7 +102,7 @@ git tag v0.2.0
 make release TAG=v0.2.0
 make install-release TAG=v0.2.0
 git push origin main --tags
-gh release create v0.2.0 dist/mockctl-v0.2.0-darwin-universal.tar.gz dist/checksums.txt dist/install.sh --title "mockctl v0.2.0" --generate-notes
+gh release create v0.2.0 dist/mockctl-v0.2.0-darwin-universal.tar.gz dist/checksums.txt dist/install.sh dist/uninstall.sh --title "mockctl v0.2.0" --generate-notes
 ```
 
 Teammates then download it (`gh release download v0.2.0 -R Antimatterr/mockctl -p '*.tar.gz'`, or from the release

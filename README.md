@@ -220,11 +220,22 @@ claude mcp add --scope user mock -- "$(command -v mock)" mcp
 
 ## Uninstall
 
+The release's `uninstall.sh` does it all: `sh uninstall.sh` (add `--keep-data` to keep your mocks for a later
+reinstall). It also works when the mock program was deleted first: it then switches off any network service whose
+proxy points at mock, removes the background service and mock's certificate, and deletes `~/.mockctl` after asking.
+
+By hand: `mock setup uninstall` puts back the macOS proxy (and Charles's External Proxy, if it points at mock), removes mock's
+certificate trust and the background service. `--purge` also deletes your mocks, settings and mock's signing key
+(`~/.mockctl` and the Keychain). Run it before deleting the program, which it needs:
+
 ```sh
-mock setup uninstall        # puts back the macOS proxy, Charles's External Proxy and keychain trust; removes the service
-                            # (--purge also deletes your mocks and settings in ~/.mockctl)
-brew uninstall mockctl
+mock setup uninstall --purge
+rm -f ~/.local/bin/mock ~/.local/bin/gomock
 ```
+
+With Homebrew, the second line is `brew uninstall mockctl` (uninstall prints the right one). If `install.sh` added
+`~/.local/bin` to your PATH, that line in `~/.zshrc` can stay or go. Firefox keeps its own certificate list: if you
+imported mock's certificate there, remove it in Firefox's settings.
 
 ## Development
 

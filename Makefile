@@ -68,7 +68,7 @@ release:
 	lipo -create -output dist/universal/mock dist/mock-arm64 dist/mock-amd64
 	$(SIGN) dist/universal/mock
 	tar -C dist/universal -czf dist/mockctl-$(TAG)-darwin-universal.tar.gz mock
-	cp scripts/install.sh dist/install.sh
+	cp scripts/install.sh scripts/uninstall.sh dist/
 	cd dist && shasum -a 256 mockctl-$(TAG)-darwin-universal.tar.gz > checksums.txt && cat checksums.txt
 
 # Installs the release archive from dist/ the way a teammate would (README →

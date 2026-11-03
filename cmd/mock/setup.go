@@ -422,7 +422,7 @@ func setupUninstallCmd() *cobra.Command {
 		Long: "Puts back the macOS proxy saved by `mock setup proxy --on`, turns off Charles's External\n" +
 			"Proxy if it points at mock (this quits and relaunches Charles), removes mock's own CA from\n" +
 			"your keychain, and removes the background service. --purge also deletes your mocks and\n" +
-			"settings (~/.mockctl). Remove the program itself afterwards with `brew uninstall mockctl`.",
+			"settings (~/.mockctl). Remove the program itself afterwards: the command to do so is printed at the end.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			var problems []string
@@ -472,11 +472,24 @@ func setupUninstallCmd() *cobra.Command {
 			if len(problems) > 0 {
 				return fmt.Errorf("finished with problems:\n  %s", strings.Join(problems, "\n  "))
 			}
-			fmt.Println("\nmockctl's changes are undone. Remove the program with `brew uninstall mockctl`.")
+			fmt.Println("\nmockctl's changes are undone. " + removeProgramHint())
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&purge, "purge", false, "also delete your mocks and settings")
 	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before quitting Charles or deleting data")
 	return c
+}
+
+// removeProgramHint says how to delete the mock program itself: with Homebrew
+// if it came from there, else by deleting the file (and its gomock link).
+func removeProgramHint() string {
+	bin, err := os.Executable()
+	if err != nil {
+		return "Delete the mock program (and gomock) to finish."
+	}
+	if real, err := filepath.EvalSymlinks(bin); err == nil && strings.Contains(real, "/Cellar/") {
+		return "Remove the program with `brew uninstall mockctl`."
+	}
+	return fmt.Sprintf("Remove the program with: rm -f %s %s", bin, filepath.Join(filepath.Dir(bin), "gomock"))
 }

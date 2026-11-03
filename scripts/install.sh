@@ -88,7 +88,7 @@ fi
 run() {
 	if [ -t 0 ]; then
 		"$@"
-	elif [ -r /dev/tty ]; then
+	elif (exec </dev/tty) 2>/dev/null; then
 		"$@" </dev/tty
 	else
 		say "No terminal to ask questions in: run \`$*\` yourself."
