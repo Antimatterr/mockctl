@@ -113,14 +113,15 @@ func TestMCPToolSet(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"add_mock", "delete_mock", "edit_held", "get_flow", "get_held", "get_mock", "kill_held", "list_flows",
-		"list_held", "list_mocks", "recent_changes", "resume_held", "set_mock_enabled", "set_watch", "status", "update_mock", "wait_for_held"}
+	want := []string{"add_mock", "clear_traffic", "delete_mock", "edit_held", "get_flow", "get_held", "get_mock", "kill_held", "list_flows",
+		"list_held", "list_mocks", "pin_flow", "recent_changes", "resume_held", "set_group_enabled", "set_mock_enabled", "set_watch", "status", "update_mock",
+		"wait_for_held"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v\nwant    %v", names, want)
 	}
 	for _, tool := range res.Tools {
 		readOnly := tool.Annotations.ReadOnlyHint
-		changes := slices.Contains([]string{"add_mock", "update_mock", "set_mock_enabled", "delete_mock", "edit_held", "resume_held", "kill_held", "set_watch"}, tool.Name)
+		changes := slices.Contains([]string{"add_mock", "clear_traffic", "pin_flow", "set_group_enabled", "update_mock", "set_mock_enabled", "delete_mock", "edit_held", "resume_held", "kill_held", "set_watch"}, tool.Name)
 		if readOnly == changes {
 			t.Errorf("%s: readOnlyHint = %v", tool.Name, readOnly)
 		}
@@ -238,6 +239,25 @@ func TestMCPPauseAndEdit(t *testing.T) {
 		t.Errorf("get_flow = %+v", detail)
 	}
 
+	// A pinned flow survives clear_traffic, which empties the rest of the log.
+	var pinned struct{ Pinned bool }
+	m.ok("pin_flow", map[string]any{"id": flows.Flows[0].ID, "pinned": true}, &pinned)
+	if !pinned.Pinned {
+		t.Fatal("pin_flow did not pin")
+	}
+	var cleared map[string]int
+	m.ok("clear_traffic", nil, &cleared)
+	m.ok("list_flows", map[string]any{"pinned_only": true}, &flows)
+	if len(flows.Flows) != 1 {
+		t.Errorf("after clear_traffic: %d pinned flows listed, want 1", len(flows.Flows))
+	}
+	m.ok("pin_flow", map[string]any{"id": flows.Flows[0].ID, "pinned": false}, nil)
+	m.ok("clear_traffic", nil, &cleared)
+	m.ok("list_flows", nil, &flows)
+	if len(flows.Flows) != 0 {
+		t.Errorf("clear_traffic left %d flows", len(flows.Flows))
+	}
+
 	// Nothing held now: wait times out instead of failing.
 	var none map[string]any
 	m.ok("set_mock_enabled", map[string]any{"id": "m1", "enabled": false}, nil)
@@ -276,6 +296,48 @@ func TestMCPMocksAndWatch(t *testing.T) {
 	if one["body"] != body[:10] || one["body_cut"] != true {
 		t.Errorf("get_mock with max_body = %v", one)
 	}
+
+	// A second mock with the same match never answers while the first is on.
+	var twin map[string]any
+	m.ok("add_mock", map[string]any{"host": "api.example.com", "path": "/v1/holdings", "method": "GET", "body": "{}", "label": "v2"}, &twin)
+	if twin["shadowed_by"] != "m1" {
+		t.Errorf("the second mock should be shadowed by m1: %v", twin)
+	}
+	m.ok("delete_mock", map[string]any{"id": twin["id"]}, nil)
+
+	// Groups: add a mock into one by name, switch the group off.
+	srvGroup := func(name string) string {
+		t.Helper()
+		c, err := api()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var g struct{ ID string }
+		if err := c.Post("/api/groups", map[string]string{"name": name}, &g); err != nil {
+			t.Fatal(err)
+		}
+		return g.ID
+	}
+	gid := srvGroup("Launch fails")
+	var grouped map[string]any
+	m.ok("add_mock", map[string]any{"host": "api.example.com", "path": "/v1/launch", "body": "{}", "group": "launch FAILS"}, &grouped)
+	if grouped["group"] != gid {
+		t.Errorf("add_mock with a group name: %v", grouped)
+	}
+	if text, isErr := m.call("add_mock", map[string]any{"host": "h", "path": "/x", "body": "x", "group": "nope"}); !isErr || !strings.Contains(text, "no group") {
+		t.Errorf("an unknown group: %q", text)
+	}
+	var off struct{ Changed []map[string]any }
+	m.ok("set_group_enabled", map[string]any{"group": "Launch fails", "enabled": false}, &off)
+	if len(off.Changed) != 1 || off.Changed[0]["enabled"] != false {
+		t.Errorf("set_group_enabled = %+v", off)
+	}
+	var withGroups struct{ Groups []map[string]any }
+	m.ok("list_mocks", nil, &withGroups)
+	if len(withGroups.Groups) != 1 || withGroups.Groups[0]["name"] != "Launch fails" {
+		t.Errorf("list_mocks groups = %+v", withGroups.Groups)
+	}
+	m.ok("delete_mock", map[string]any{"id": grouped["id"]}, nil)
 
 	// update_mock changes only what it is given.
 	var upd map[string]any

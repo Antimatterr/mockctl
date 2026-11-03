@@ -11,6 +11,8 @@ Everything is a **mock**: a pasted response, a request change, or a pause. There
   `mock mocks add --method POST --host <host> --path <path> --body @file|-|text [--status N] [--header 'K: V'] [--label …]`
 - Change the outgoing request: `mock mocks add --kind request … [--header 'K: V'] [--rm-header K] [--body …]`
 - List and manage: `mock mocks`, `mock mocks on|off|rm <id>`, `mock mocks update <id> …`, `mock mocks show <id>`.
+  Groups: `mock groups` (`add`, `rename`, `rm`, `on`, `off`), `mock mocks move <id> <group|none>`, `--group` on `mock mocks add`; the MCP tools take a `group` and have `set_group_enabled`. Mocks act in list order (groups first, in order, then mocks in no group).
+  The first matching switched-on response mock answers: `mock mocks` marks mocks that never act because an earlier one matches first (`shadowed_by` in the API), and `mock mocks use <id>` switches that one on and the ones in front of it off.
 - To change a request or response in flight:
   1. `mock mocks add --kind pause --phase request|response|both --host … --path …`
   2. `mock wait --timeout 5m` blocks until the user triggers the call.
@@ -32,6 +34,7 @@ Everything is a **mock**: a pasted response, a request change, or a pause. There
 - `mock setup charles --apply|--disable|--restore` and `mock setup uninstall`: these quit Charles, and the user loses the unsaved session.
 - `mock mode …`, `mock setup proxy --on|--off|--http on|off`, `mock setup trust`: these change macOS settings. Add `--dry-run` to preview `mock setup proxy`.
 - `mock setup agent --uninstall`, or deleting or switching off mocks the user made.
+- Clearing the traffic log (`mock log --clear`, the `clear_traffic` tool): it deletes it for the dashboard too, and the user may be reading it.
 
 ## Developing mockctl
 - Go module. Proxy engine: `internal/engine` (goproxy). Mocks store: `internal/uimocks`. Matching: `internal/rules`. Held-flow edits and JSON paths: `internal/hold`, `internal/actions`.
@@ -40,5 +43,6 @@ Everything is a **mock**: a pasted response, a request change, or a pause. There
 - The dashboard is `web/`: SolidJS + TypeScript, built by Vite into `web/dist` and embedded (`make web`, or any `make build`/`install`).
   `make web-dev` + `mock open --dev` gives hot reload against the running `mock serve`. `make test` also runs the dashboard's typecheck and Vitest tests.
 - Dashboard rules: the page's CSP blocks static `style="…"` in JSX (use classes; dynamic `style={{…}}` is fine); keep the traffic table virtualized, so only visible rows exist.
+- Bodies are CodeMirror (`web/src/code/`, `components/CodeEditor.tsx`), a lazy chunk; its `<style>` elements are allowed by the per-page CSP nonce the server adds, so never relax the policy to `unsafe-inline`. Body fields are not textareas: browser tests type into them with focus + keyboard (see `e2e/parity.mjs` `setBody`).
 - The API contract is `docs/api.md`; keep it in sync with `internal/control`.
 - `mock mcp` (`cmd/mock/mcp.go`) must not offer tools that change macOS (proxy, trust, mode, agent), keep credentials or create sign-in links; `TestMCPToolSet` checks the tool list. A new API operation Claude needs gets a tool there too.

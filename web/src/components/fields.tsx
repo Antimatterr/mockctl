@@ -1,7 +1,10 @@
 // Form fields shared by the mock dialog and the "Mock this" editors.
 import { For, Show } from 'solid-js';
 import type { SetStoreFunction } from 'solid-js/store';
+import { contentTypeIn, detectLang } from '../code/lang';
+import { groups } from '../store';
 import { METHODS, type MockForm } from '../util';
+import { CodeEditor } from './CodeEditor';
 
 type FormProps = { form: MockForm; setForm: SetStoreFunction<MockForm> };
 type Key = { [K in keyof MockForm]: MockForm[K] extends string ? K : never }[keyof MockForm];
@@ -22,6 +25,26 @@ function Text(p: FormProps & { k: Key; class?: string; rows?: number; placeholde
     />
   ) : (
     <input class={p.class ?? 'mono'} spellcheck={false} placeholder={p.placeholder} aria-label={p.label} value={p.form[p.k]} onInput={set} />
+  );
+}
+
+/** The group a mock goes in (shown once there are groups). */
+export function GroupSelect(p: FormProps) {
+  return (
+    <Show when={groups().length}>
+      <select aria-label="Group" title="The group this mock is in" onChange={(e) => p.setForm('group', e.currentTarget.value)}>
+        <option value="" selected={!p.form.group}>
+          No group
+        </option>
+        <For each={groups()}>
+          {(g) => (
+            <option value={g.id} selected={p.form.group === g.id}>
+              {g.name}
+            </option>
+          )}
+        </For>
+      </select>
+    </Show>
   );
 }
 
@@ -70,7 +93,14 @@ export function ResponseFields(p: FormProps & { note?: string }) {
       <Show when={p.note}>
         <div class="note">{p.note}</div>
       </Show>
-      <Text {...p} k="respBody" rows={16} label="Response body" placeholder="Paste the response body here" />
+      <CodeEditor
+        value={p.form.respBody}
+        onInput={(v) => p.setForm('respBody', v)}
+        lang={detectLang(contentTypeIn(p.form.respHeaders), p.form.respBody)}
+        rows={16}
+        label="Response body"
+        placeholder="Paste the response body here"
+      />
     </>
   );
 }
@@ -91,7 +121,15 @@ export function RequestFields(p: FormProps) {
         <input type="checkbox" checked={p.form.replaceBody} onChange={(e) => p.setForm('replaceBody', e.currentTarget.checked)} />
         Replace the body
       </label>
-      <Text {...p} k="reqBody" rows={12} label="Request body" placeholder="Replacement request body" disabled={!p.form.replaceBody} />
+      <CodeEditor
+        value={p.form.reqBody}
+        onInput={(v) => p.setForm('reqBody', v)}
+        lang={detectLang(contentTypeIn(p.form.reqHeaders), p.form.reqBody)}
+        rows={12}
+        label="Request body"
+        placeholder="Replacement request body"
+        disabled={!p.form.replaceBody}
+      />
     </>
   );
 }
@@ -108,7 +146,14 @@ export function RequestCopyFields(p: FormProps & { note?: string }) {
       <Show when={p.note}>
         <div class="note">{p.note}</div>
       </Show>
-      <Text {...p} k="reqBody" rows={12} label="Request body" placeholder="Request body" />
+      <CodeEditor
+        value={p.form.reqBody}
+        onInput={(v) => p.setForm('reqBody', v)}
+        lang={detectLang(contentTypeIn(p.form.reqHeaders), p.form.reqBody)}
+        rows={12}
+        label="Request body"
+        placeholder="Request body"
+      />
     </>
   );
 }

@@ -17,6 +17,8 @@ import { ruleName } from '../store';
 import { guard } from '../toast';
 import type { Held } from '../types';
 import { fmtBytes, statusClass } from '../util';
+import { contentTypeIn, detectLang } from '../code/lang';
+import { CodeEditor } from './CodeEditor';
 import { Countdown } from './common';
 import { MessageView } from './MessageView';
 
@@ -135,7 +137,13 @@ function HeldEditor(props: { e: Editing }) {
         when={!binary}
         fallback={<div class="note">binary, {m?.body_size ?? '?'} bytes (not editable as text)</div>}
       >
-        <textarea class="mono" rows={14} spellcheck={false} aria-label="Body" value={form.body} onInput={text('body')} />
+        <CodeEditor
+          value={form.body}
+          onInput={(v) => setForm('body', v)}
+          lang={detectLang(contentTypeIn(form.headers) ?? m?.content_type, form.body)}
+          rows={14}
+          label="Body"
+        />
       </Show>
       <div class="ebtns">
         <button type="button" class="primary" onClick={() => guard(applyEdit())}>

@@ -1,13 +1,16 @@
 package control
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -144,13 +147,40 @@ func lockedPage(msg string) string {
 <p>%s</p><p>Open the dashboard from a terminal with <code>mock open</code>.</p>`, msg)
 }
 
+// basePolicy is the Content-Security-Policy of every response: scripts, styles
+// and connections from this server only, no framing.
+const basePolicy = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+// pagePolicy is the dashboard page's policy. It also allows <style> elements
+// that carry this page's nonce: the body editor (CodeMirror) adds its layout
+// styles that way. Other inline styles stay blocked.
+func pagePolicy(nonce string) string {
+	return basePolicy + "; style-src 'self' 'nonce-" + nonce + "'"
+}
+
+// newNonce returns a fresh CSP nonce: one per page load.
+func newNonce() string {
+	b := make([]byte, 18)
+	rand.Read(b)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// withNonce hands the page its nonce in a <meta name="csp-nonce"> tag.
+func withNonce(page []byte, nonce string) []byte {
+	meta := []byte(`<meta name="csp-nonce" content="` + nonce + `">`)
+	if i := bytes.Index(page, []byte("</head>")); i >= 0 {
+		return slices.Concat(page[:i], meta, page[i:])
+	}
+	return slices.Concat(meta, page)
+}
+
 // securityHeaders stop the dashboard being framed (clickjacking), restrict
 // what it may load, and turn off MIME sniffing.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		h.Set("Content-Security-Policy", basePolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)

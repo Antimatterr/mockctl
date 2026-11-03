@@ -1,6 +1,8 @@
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { detectLang } from '../code/lang';
 import type { Message } from '../types';
 import { fmtBytes, hdrPairs } from '../util';
+import { CodeEditor } from './CodeEditor';
 
 // Laying out a huge body takes long, so only this much is shown until asked.
 const SHOWN = 100_000;
@@ -49,7 +51,11 @@ function MessageBody(props: { m: Message }) {
           <div class="note">binary, {props.m.body_size ?? '?'} bytes</div>
         </Match>
         <Match when={body()}>
-          <pre class="body">{cut() ? body().slice(0, SHOWN) : body()}</pre>
+          <CodeEditor
+            value={cut() ? body().slice(0, SHOWN) : body()}
+            lang={detectLang(props.m.content_type, body())}
+            label={props.m.method ? 'Captured request body' : 'Captured response body'}
+          />
           <Show when={cut()}>
             <div class="note">
               Showing the first {fmtBytes(SHOWN)} of {fmtBytes(props.m.body_size || body().length)}.{' '}

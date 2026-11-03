@@ -9,6 +9,7 @@ import {
   flow,
   mocks,
   mockThis,
+  pinFlow,
   refreshMocks,
   ruleName,
   selectedFlow,
@@ -34,7 +35,7 @@ import {
 import { Badges } from './common';
 import { DetailResizer, detailShare } from './DetailResizer';
 import { DiffView } from './DiffView';
-import { MatchFields, RequestCopyFields, ResponseFields } from './fields';
+import { GroupSelect, MatchFields, RequestCopyFields, ResponseFields } from './fields';
 import { MessageView } from './MessageView';
 import { editMock } from './MocksPanel';
 
@@ -96,6 +97,20 @@ function DetailPane(props: { id: string }) {
             </button>
           )}
         </Show>
+        <button
+          type="button"
+          class="mini pin"
+          classList={{ on: !!s()?.pinned }}
+          aria-pressed={!!s()?.pinned}
+          title={
+            s()?.pinned
+              ? 'Pinned: this request stays through Clear and new traffic (until mock restarts). Click to unpin.'
+              : 'Pin: keep this request through Clear and new traffic, e.g. to compare before and after a change'
+          }
+          onClick={() => guard(pinFlow(id, !s()?.pinned))}
+        >
+          {s()?.pinned ? '📌 Pinned' : '📌 Pin'}
+        </button>
         <button type="button" class="x" title="Close (Esc)" onClick={closeDetail}>
           ×
         </button>
@@ -215,7 +230,7 @@ function MockThisForm(props: { d: Detail; kind: 'request' | 'response' }) {
       kind === 'response'
         ? responseFromForm(form)
         : requestMockChanges(hdrPairs(req?.headers), usable(req) ? req.body : '', form.reqHeaders, form.reqBody);
-    const m = await api<Mock>('/api/mocks', { kind, label: form.label.trim(), ...matchFromForm(form), ...change });
+    const m = await api<Mock>('/api/mocks', { kind, label: form.label.trim(), group: form.group, ...matchFromForm(form), ...change });
     toast(`Mock saved and switched on: ${mockName(m)}`, 'ok');
     refreshMocks();
     setMockThis(false);
@@ -236,6 +251,7 @@ function MockThisForm(props: { d: Detail; kind: 'request' | 'response' }) {
       )}
       <div class="ebtns">
         <input class="grow" placeholder="label (optional)" aria-label="Label" value={form.label} onInput={(e) => setForm('label', e.currentTarget.value)} />
+        <GroupSelect form={form} setForm={setForm} />
         <button type="button" class="primary" onClick={() => guard(save())}>
           Save {kind} mock
         </button>

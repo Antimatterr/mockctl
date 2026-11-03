@@ -78,7 +78,14 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/changes", func(*http.Request) (any, error) { return map[string]any{"changes": s.Changes()}, nil })
 	mux.HandleFunc("GET /login", s.login)
 	api("GET /api/status", s.status)
-	api("GET /api/mocks", func(*http.Request) (any, error) { return map[string]any{"mocks": s.Mocks.List()}, nil })
+	api("GET /api/mocks", func(*http.Request) (any, error) {
+		return map[string]any{"mocks": s.Mocks.List(), "groups": s.Mocks.Groups()}, nil
+	})
+	api("PUT /api/mocks/layout", s.mockLayout)
+	api("POST /api/groups", s.groupCreate)
+	api("PUT /api/groups/{id}", s.groupRename)
+	api("DELETE /api/groups/{id}", func(r *http.Request) (any, error) { return ok(s.Mocks.DeleteGroup(r.PathValue("id"))) })
+	api("POST /api/groups/{id}/enabled", s.groupEnabled)
 	api("POST /api/mocks", s.mockCreate)
 	api("PUT /api/mocks/{id}", s.mockUpdate)
 	api("POST /api/mocks/{id}/enabled", s.mockEnabled)
@@ -87,6 +94,8 @@ func (s *Server) Handler() http.Handler {
 	api("PUT /api/settings", s.settingsUpdate)
 	api("GET /api/flows", s.flowList)
 	api("GET /api/flows/{id}", s.flowGet)
+	api("DELETE /api/flows", func(*http.Request) (any, error) { return map[string]int{"cleared": s.Flows.Clear()}, nil })
+	api("POST /api/flows/{id}/pin", s.flowPin)
 	api("GET /api/pending", func(*http.Request) (any, error) { return map[string]any{"pending": s.Holds.List()}, nil })
 	api("GET /api/pending/{id}", func(r *http.Request) (any, error) { return s.Holds.Get(r.PathValue("id")) })
 	api("POST /api/pending/{id}/edit", s.pendingEdit)
@@ -189,7 +198,9 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The dashboard is not built into this binary: run `make build` (it builds web/ first).", http.StatusServiceUnavailable)
 		return
 	}
-	w.Write(page)
+	nonce := newNonce()
+	w.Header().Set("Content-Security-Policy", pagePolicy(nonce))
+	w.Write(withNonce(page, nonce))
 }
 
 // asset serves the dashboard's JS and CSS. Vite puts a content hash in every
@@ -222,6 +233,7 @@ type Status struct {
 	Refused []engine.Refusal `json:"refused"`
 	// Dashboards counts the dashboards open right now.
 	Dashboards int64 `json:"dashboards"`
+	Pinned     int   `json:"pinned"` // pinned flows
 }
 
 func (s *Server) status(*http.Request) (any, error) {
@@ -230,7 +242,7 @@ func (s *Server) status(*http.Request) (any, error) {
 		Version: s.Version, ProxyAddr: s.ProxyAddr, ControlAddr: s.ControlAddr, PortsHeldBy: s.PortsHeldBy, Upstream: s.Upstream, CA: s.CA,
 		Mode: s.Settings.Get().Mode, StartedAt: s.Started, Pending: s.Holds.Count(), Flows: s.Flows.Total(),
 		Watching: s.Engine.Watching(), MocksTotal: total, MocksEnabled: enabled, Refused: s.Engine.Refused(),
-		Dashboards: s.dashboards.Load(),
+		Dashboards: s.dashboards.Load(), Pinned: s.Flows.Pinned(),
 	}, nil
 }
 
@@ -276,6 +288,57 @@ func (s *Server) settingsUpdate(r *http.Request) (any, error) {
 	}
 	s.ApplyWatch()
 	return s.settingsView(), nil
+}
+
+func (s *Server) mockLayout(r *http.Request) (any, error) {
+	var b struct {
+		Groups []string             `json:"groups"`
+		Mocks  []uimocks.LayoutItem `json:"mocks"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	if err := s.Mocks.Layout(b.Groups, b.Mocks); err != nil {
+		return nil, err
+	}
+	return map[string]any{"mocks": s.Mocks.List(), "groups": s.Mocks.Groups()}, nil
+}
+
+func (s *Server) groupCreate(r *http.Request) (any, error) {
+	var b struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	return s.Mocks.CreateGroup(b.Name)
+}
+
+func (s *Server) groupRename(r *http.Request) (any, error) {
+	var b struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	return s.Mocks.RenameGroup(r.PathValue("id"), b.Name)
+}
+
+func (s *Server) groupEnabled(r *http.Request) (any, error) {
+	var b struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	if b.Enabled == nil {
+		return nil, badRequest(`send {"enabled": true} or {"enabled": false}`)
+	}
+	changed, err := s.Mocks.SetGroupEnabled(r.PathValue("id"), *b.Enabled)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"changed": changed}, nil
 }
 
 func (s *Server) mockCreate(r *http.Request) (any, error) {
@@ -330,6 +393,26 @@ func (s *Server) flowGet(r *http.Request) (any, error) {
 		return nil, fmt.Errorf("%w: flow %s is not in the log", errNotFound, r.PathValue("id"))
 	}
 	return d, nil
+}
+
+func (s *Server) flowPin(r *http.Request) (any, error) {
+	var b struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if err := decode(r, &b); err != nil {
+		return nil, err
+	}
+	if b.Pinned == nil {
+		return nil, badRequest("send {\"pinned\": true} or {\"pinned\": false}")
+	}
+	sum, found, err := s.Flows.Pin(r.PathValue("id"), *b.Pinned)
+	switch {
+	case !found:
+		return nil, fmt.Errorf("%w: flow %s is not in the log", errNotFound, r.PathValue("id"))
+	case err != nil:
+		return nil, badRequest("%v", err)
+	}
+	return sum, nil
 }
 
 func (s *Server) pendingEdit(r *http.Request) (any, error) {

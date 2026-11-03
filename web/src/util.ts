@@ -189,6 +189,8 @@ export interface MockForm {
   replaceBody: boolean;
   reqBody: string;
   phase: PausePhase;
+  /** Group id; "" for none. */
+  group: string;
 }
 
 export function formFromMock(m: Partial<Mock>, fallbackHost = ''): MockForm {
@@ -208,6 +210,7 @@ export function formFromMock(m: Partial<Mock>, fallbackHost = ''): MockForm {
     replaceBody: kind === 'request' && m.body != null,
     reqBody: kind === 'request' ? (m.body ?? '') : '',
     phase: m.phase ?? 'request',
+    group: m.group ?? '',
   };
 }
 
@@ -225,7 +228,7 @@ export function responseFromForm(f: Pick<MockForm, 'status' | 'respHeaders' | 'r
 
 /** The API input for a mock form; throws a readable Error when invalid. */
 export function inputFromForm(f: MockForm): MockInput {
-  const base: MockInput = { kind: f.kind, label: f.label.trim(), ...matchFromForm(f) };
+  const base: MockInput = { kind: f.kind, label: f.label.trim(), group: f.group, ...matchFromForm(f) };
   if (f.kind === 'response') return { ...base, ...responseFromForm(f) };
   if (f.kind === 'pause') return { ...base, phase: f.phase };
   return {

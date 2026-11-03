@@ -1,4 +1,4 @@
-import { createEffect, For, onCleanup } from 'solid-js';
+import { createEffect, For, onCleanup, Show } from 'solid-js';
 import { pending } from '../held';
 import { closeDetail, selectedFlow } from '../store';
 import { dismissToast, toasts } from '../toast';
@@ -39,6 +39,21 @@ export function App() {
           {(t) => (
             <div class={`toast ${t.kind}`} title="Click to dismiss" onClick={() => dismissToast(t.id)}>
               {t.msg}
+              <Show when={t.action}>
+                {(a) => (
+                  <button
+                    type="button"
+                    class="mini"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dismissToast(t.id);
+                      a().run();
+                    }}
+                  >
+                    {a().label}
+                  </button>
+                )}
+              </Show>
             </div>
           )}
         </For>

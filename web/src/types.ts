@@ -29,6 +29,8 @@ export interface FlowSummary {
   error: string;
   state: 'active' | 'held' | 'done';
   content_type: string;
+  /** Kept through Clear and new traffic (until mock serve stops). */
+  pinned?: boolean;
 }
 
 export interface FlowDetail extends FlowSummary {
@@ -75,9 +77,19 @@ export interface Mock {
   body: string | null;
   phase?: PausePhase;
   hits: number;
+  /** An earlier switched-on mock that answers (or holds) every request this one matches, so this one never acts. */
+  shadowed_by?: string;
+  /** The id of the group the mock is in; absent for none. */
+  group?: string;
 }
 
-export type MockInput = Partial<Omit<Mock, 'id' | 'hits'>>;
+/** A named set of mocks: a folder in the Mocks panel, switched on and off together. */
+export interface Group {
+  id: string;
+  name: string;
+}
+
+export type MockInput = Partial<Omit<Mock, 'id' | 'hits' | 'shadowed_by'>>;
 
 export interface Status {
   version: string;

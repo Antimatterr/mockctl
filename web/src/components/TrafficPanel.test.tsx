@@ -1,11 +1,11 @@
 import { cleanup, render } from '@solidjs/testing-library';
 import { batch } from 'solid-js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearView, flowIds, setFilters, upsertFlow } from '../store';
+import { flowIds, forgetFlows, setFilters, upsertFlow } from '../store';
 import type { FlowSummary } from '../types';
 import { ROW_H, TrafficPanel } from './TrafficPanel';
 
-// "Clear view" hides every seq seen so far, so each test numbers its flows above the last test's.
+// Each test numbers its flows above the last test's, so no test sees another's.
 let base = 0;
 const flow = (n: number, over: Partial<FlowSummary> = {}): FlowSummary => ({
   id: `f-${base + n}`,
@@ -37,9 +37,9 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  clearView();
+  forgetFlows();
   base += 10_000;
-  setFilters({ q: '', hidePass: false, hideStatic: true, autoscroll: false });
+  setFilters({ q: '', hidePass: false, hideStatic: true, autoscroll: false, pinnedOnly: false });
 });
 
 // jsdom has no layout: give the scroll box a size and a position by hand.
@@ -94,5 +94,21 @@ describe('TrafficPanel', () => {
     setFilters('q', 'ORDERS');
     expect(rowPaths(container)).toEqual(['/orders']);
     expect(container.textContent).toContain('1 of 3 flows');
+  });
+
+  it('shows pinned flows whatever the hide filters say, and can show only them', () => {
+    setFilters({ hidePass: true });
+    upsertFlow(flow(1)); // PASS: hidden by "hide PASS"
+    upsertFlow(flow(2, { pinned: true })); // PASS too, but pinned
+    upsertFlow(flow(3, { path: '/app.js', url: 'https://api.example.com/app.js', pinned: true })); // static, but pinned
+    upsertFlow(flow(4, { actions: ['MOCK'] }));
+    const { container } = render(() => <TrafficPanel />);
+    expect(rowPaths(container)).toEqual(['/items/2', '/app.js', '/items/4']);
+    expect(container.querySelectorAll('.row.pinned')).toHaveLength(2);
+    const toggle = container.querySelector('button.pins') as HTMLButtonElement;
+    expect(toggle.textContent).toContain('2');
+    toggle.click();
+    expect(rowPaths(container)).toEqual(['/items/2', '/app.js']);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
   });
 });

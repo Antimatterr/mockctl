@@ -129,12 +129,15 @@ To install it the way a teammate would, follow README → Install → "From the 
 - Each flow is its own signal, so an update re-renders only the row that shows it.
 - The traffic table is virtualized with fixed-height rows (`ROW_H` in `TrafficPanel.tsx` must match `.row` in `styles.css`): only the rows in view exist.
 - Big bodies are shown cut to 100 KB until asked; diffs run in a Web Worker.
+- Bodies use CodeMirror (`src/code/cm.ts`, `components/CodeEditor.tsx`), which draws only the lines in view. It is a separate chunk fetched once the page is idle, so it never delays startup; Prettier (HTML/CSS/JS **Format**) is fetched only on first use. JSON and XML are formatted by `src/code/format.ts` itself.
+- CSP: the page's policy allows `<style>` elements only with a per-load nonce (`<meta name="csp-nonce">`, set by the server); CodeMirror uses it for its layout styles. Token colours are classes in `styles.css` (`.tok-*`), so they follow the light/dark theme.
 
-Tests: `make test-web` runs the unit and component tests (`web/src/**/*.test.ts(x)`). Two browser scripts check the real thing in Chrome; they need `npm i --no-save puppeteer-core` in `web/` and a dev server started on an empty `/tmp/mockdev` (step 2):
+Tests: `make test-web` runs the unit and component tests (`web/src/**/*.test.ts(x)`). Three browser scripts check the real thing in Chrome; they need `npm i --no-save puppeteer-core` in `web/` and a dev server started on an empty `/tmp/mockdev` (step 2):
 
 ```sh
 cd web
 node e2e/parity.mjs /tmp/mockdev http://127.0.0.1:18890 18899             # every dashboard feature, CSP violations, console errors
+node e2e/editor.mjs /tmp/mockdev http://127.0.0.1:18890 18899 [shots/]    # body colours, Format, undo, light/dark, under the real CSP
 node e2e/flood.mjs /tmp/mockdev http://127.0.0.1:18890 18899 new 3000 4    # 3000 requests at once, CPU 4x slower
 node e2e/flood.mjs /tmp/mockdev http://127.0.0.1:18890 18899 new 3000 4 300  # 300 requests/s for 10 s, clicking rows
 ```

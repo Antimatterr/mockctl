@@ -41,6 +41,8 @@ type Summary struct {
 	State      string    `json:"state"`
 	// ContentType is the response Content-Type ("" until there is one).
 	ContentType string `json:"content_type"`
+	// Pinned flows stay through Clear and are never pushed out by new traffic.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 type Detail struct {
@@ -88,12 +90,13 @@ func (f *Flow) AddError(msg string) {
 type Log struct {
 	bus *events.Bus
 
-	mu    sync.Mutex
-	seq   int64
-	ring  []*Flow
-	byID  map[string]*Flow
-	total int64
-	bytes int64 // body bytes held by the flows in ring
+	mu     sync.Mutex
+	seq    int64
+	ring   []*Flow
+	byID   map[string]*Flow
+	total  int64
+	bytes  int64 // body bytes held by the flows in ring
+	pinned int   // flows in ring that are pinned
 
 	// Updates between state changes are coalesced: the latest summary per
 	// flow waits here and is published at most every coalesceEvery.
@@ -118,7 +121,7 @@ func (l *Log) Begin(req *http.Request) *Flow {
 		Method: req.Method, URL: req.URL.String(), Host: req.URL.Hostname(), Path: req.URL.Path,
 		Actions: []string{}, Rules: []string{}, State: "active",
 	}}
-	if len(l.ring) >= Capacity {
+	if len(l.ring) >= Capacity+l.pinned {
 		l.evictOldest()
 	}
 	l.ring = append(l.ring, f)
@@ -139,8 +142,7 @@ func (l *Log) Update(f *Flow, fn func(f *Flow)) {
 		n := f.bodySize()
 		l.bytes += n - f.bodyBytes
 		f.bodyBytes = n
-		for l.bytes > MaxBytes && len(l.ring) > 1 {
-			l.evictOldest()
+		for l.bytes > MaxBytes && len(l.ring) > 1 && l.evictOldest() {
 		}
 	}
 	if f.State != before {
@@ -170,12 +172,80 @@ func (l *Log) flush() {
 	}
 }
 
-func (l *Log) evictOldest() {
-	old := l.ring[0]
-	l.ring = slices.Delete(l.ring, 0, 1)
+// evictOldest drops the oldest flow that is not pinned; false if every flow is.
+func (l *Log) evictOldest() bool {
+	i := slices.IndexFunc(l.ring, func(f *Flow) bool { return !f.Pinned })
+	if i < 0 {
+		return false
+	}
+	old := l.ring[i]
+	l.ring = slices.Delete(l.ring, i, i+1)
 	delete(l.byID, old.ID)
 	l.bytes -= old.bodyBytes
 	old.evicted = true
+	return true
+}
+
+// MaxPinned bounds the pinned flows, which are never evicted.
+const MaxPinned = 50
+
+// ErrTooManyPins is returned when MaxPinned flows are pinned already.
+var ErrTooManyPins = fmt.Errorf("%d requests are pinned already, the most mock keeps: unpin some first", MaxPinned)
+
+// Pin pins or unpins a flow and returns its summary; found is false if the
+// flow is not in the log.
+func (l *Log) Pin(id string, on bool) (s Summary, found bool, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.byID[NormalizeID(id)]
+	if f == nil {
+		return Summary{}, false, nil
+	}
+	if f.Pinned != on {
+		if on && l.pinned >= MaxPinned {
+			return f.copySummary(), true, ErrTooManyPins
+		}
+		f.Pinned = on
+		if on {
+			l.pinned++
+		} else {
+			l.pinned--
+		}
+		l.bus.Publish("flow", f.copySummary())
+	}
+	return f.copySummary(), true, nil
+}
+
+// Pinned counts the pinned flows.
+func (l *Log) Pinned() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pinned
+}
+
+// Clear deletes every finished flow, bodies included, and returns how many.
+// Pinned flows stay, and so do flows still in progress or held: they are about
+// to finish, and their updates need a flow to land on. Dashboards are told
+// with a "cleared" event.
+func (l *Log) Clear() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keep := make([]*Flow, 0, len(l.ring))
+	n := 0
+	for _, f := range l.ring {
+		if f.State != "done" || f.Pinned {
+			keep = append(keep, f)
+			continue
+		}
+		delete(l.byID, f.ID)
+		delete(l.pending, f.ID)
+		l.bytes -= f.bodyBytes
+		f.evicted = true
+		n++
+	}
+	l.ring = keep
+	l.bus.Publish("cleared", map[string]int{"cleared": n, "kept": len(keep)})
+	return n
 }
 
 // Finish marks the flow done. A flow with no recorded action is a PASS.

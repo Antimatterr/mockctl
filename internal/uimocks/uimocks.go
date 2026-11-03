@@ -38,9 +38,15 @@ type Mock struct {
 	RemoveHeaders []string          `json:"remove_headers,omitempty"`
 	Body          *string           `json:"body"`
 	Phase         string            `json:"phase,omitempty"`
+	Group         string            `json:"group,omitempty"` // a group id; "" for none
 	Hits          int64             `json:"hits"`
 	Created       time.Time         `json:"created"`
 	Updated       time.Time         `json:"updated"`
+	// ShadowedBy (read-only, worked out on each read) names an earlier
+	// switched-on mock of the same kind that matches every request this one
+	// does. The first match answers (or holds), so this one never acts while
+	// that one is on.
+	ShadowedBy string `json:"shadowed_by,omitempty"`
 }
 
 // Input is what clients send to create or replace a mock. Enabled is a
@@ -57,12 +63,16 @@ type Input struct {
 	RemoveHeaders []string          `json:"remove_headers"`
 	Body          *string           `json:"body"`
 	Phase         string            `json:"phase"`
+	// Group is a group id, or "" for none. Left out (nil), a new mock is in
+	// no group and an updated one stays in its group.
+	Group *string `json:"group"`
 
 	// Read-only fields clients may echo back; ignored.
-	ID      string    `json:"id"`
-	Hits    int64     `json:"hits"`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	ID         string    `json:"id"`
+	Hits       int64     `json:"hits"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
+	ShadowedBy string    `json:"shadowed_by"`
 }
 
 var (
@@ -75,17 +85,21 @@ var (
 var droppedHeaders = []string{"Content-Length", "Transfer-Encoding", "Content-Encoding", "Connection", "Keep-Alive"}
 
 type Store struct {
-	path   string
-	holder *rules.Holder
-	bus    *events.Bus
-	mu     sync.Mutex
-	seq    int
-	mocks  []*Mock
+	path     string
+	holder   *rules.Holder
+	bus      *events.Bus
+	mu       sync.Mutex
+	seq      int
+	mocks    []*Mock // in the order they act, which is the order shown
+	groups   []*Group
+	groupSeq int
 }
 
 type fileFormat struct {
-	Seq   int     `json:"seq"`
-	Mocks []*Mock `json:"mocks"`
+	Seq      int      `json:"seq"`
+	Mocks    []*Mock  `json:"mocks"`
+	GroupSeq int      `json:"group_seq,omitempty"`
+	Groups   []*Group `json:"groups,omitempty"`
 }
 
 // Open loads path (if it exists) and installs the enabled mocks.
@@ -101,10 +115,11 @@ func Open(path string, holder *rules.Holder, bus *events.Bus) (*Store, error) {
 		if err := json.Unmarshal(data, &f); err != nil {
 			return nil, fmt.Errorf("%s: %v", path, err)
 		}
-		s.seq, s.mocks = f.Seq, f.Mocks
+		s.seq, s.mocks, s.groupSeq, s.groups = f.Seq, f.Mocks, f.GroupSeq, f.Groups
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.arrangeLocked()
 	return s, s.installLocked()
 }
 
@@ -116,6 +131,48 @@ func (s *Store) List() []Mock {
 		out = append(out, s.withHits(m))
 	}
 	return out
+}
+
+// shadowedBy returns the id of the first mock before m in the list that
+// shadows it: switched on, of the same kind (response or pause), and matching
+// every request m matches. Only clear cases count: the same method (or any)
+// and host and path patterns that equal m's, or match m's when m's are plain
+// names without wildcards.
+func (s *Store) shadowedBy(m *Mock) string {
+	if !m.Enabled || (m.Kind != KindResponse && m.Kind != KindPause) {
+		return ""
+	}
+	for _, e := range s.mocks {
+		if e == m {
+			return ""
+		}
+		if e.Enabled && covers(e, m) {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func covers(a, b *Mock) bool {
+	if a.Kind != b.Kind || (a.Method != "" && !strings.EqualFold(a.Method, b.Method)) {
+		return false
+	}
+	if a.Kind == KindPause && a.Phase != b.Phase && a.Phase != "both" {
+		return false // holds another phase
+	}
+	return globCovers(a.Host, b.Host, rules.NewHostGlob) && globCovers(a.Path, b.Path, rules.NewPathGlob)
+}
+
+// globCovers says whether pattern a matches everything pattern b does.
+func globCovers(a, b string, compile func(string) (*rules.Glob, error)) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	if strings.ContainsAny(b, "*?") {
+		return false // b is itself a pattern: not worth proving
+	}
+	g, err := compile(a)
+	return err == nil && g.Match(b)
 }
 
 func (s *Store) Counts() (total, enabled int) {
@@ -139,9 +196,15 @@ func (s *Store) Create(in Input) (Mock, error) {
 	m.Updated = m.Created
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if in.Group != nil && *in.Group != "" && s.findGroup(*in.Group) == nil {
+		return Mock{}, invalid("group %q is unknown", *in.Group)
+	}
 	s.seq++
 	m.ID = fmt.Sprintf("m%d", s.seq)
 	s.mocks = append(s.mocks, m)
+	if in.Group != nil {
+		s.setGroupLocked(m, *in.Group) // to the end of that group
+	}
 	return s.commitLocked(m)
 }
 
@@ -162,7 +225,14 @@ func (s *Store) Update(id string, in Input) (Mock, error) {
 	if in.Enabled != nil {
 		m.Enabled = *in.Enabled
 	}
+	m.Group = old.Group
+	if in.Group != nil && *in.Group != "" && s.findGroup(*in.Group) == nil {
+		return Mock{}, invalid("group %q is unknown", *in.Group)
+	}
 	*old = *m
+	if in.Group != nil {
+		s.setGroupLocked(old, *in.Group)
+	}
 	s.holder.Hits.Reset(key(id)) // the definition changed: count from zero
 	return s.commitLocked(old)
 }
@@ -203,15 +273,17 @@ func (s *Store) find(id string) *Mock {
 	return nil
 }
 
+// withHits is a mock as clients see it: with its hit count, and what shadows it.
 func (s *Store) withHits(m *Mock) Mock {
 	c := *m
 	c.Hits = s.holder.Hits.Get(key(m.ID))
+	c.ShadowedBy = s.shadowedBy(m)
 	return c
 }
 
 // commitLocked saves the file, reinstalls the rules and notifies listeners.
 func (s *Store) commitLocked(changed *Mock) (Mock, error) {
-	data, err := json.MarshalIndent(fileFormat{Seq: s.seq, Mocks: s.mocks}, "", "  ")
+	data, err := json.MarshalIndent(fileFormat{Seq: s.seq, Mocks: s.mocks, GroupSeq: s.groupSeq, Groups: s.groups}, "", "  ")
 	if err != nil {
 		return Mock{}, err
 	}

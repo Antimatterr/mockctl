@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Antimatterr/mockctl/internal/flowlog"
 	"github.com/Antimatterr/mockctl/internal/plumbing"
+	"github.com/Antimatterr/mockctl/internal/settings"
 	"github.com/Antimatterr/mockctl/internal/uimocks"
 )
 
@@ -117,6 +119,25 @@ func describeChange(r *http.Request, body []byte, result any) string {
 		return "switched off mock " + name()
 	case "DELETE /api/mocks/{id}":
 		return "deleted mock " + id
+	case "PUT /api/mocks/layout":
+		return "rearranged the mocks (order and groups)"
+	case "POST /api/groups":
+		g, _ := result.(uimocks.Group)
+		return fmt.Sprintf("created group %s %q", g.ID, g.Name)
+	case "PUT /api/groups/{id}":
+		g, _ := result.(uimocks.Group)
+		return fmt.Sprintf("renamed group %s to %q", g.ID, g.Name)
+	case "DELETE /api/groups/{id}":
+		return "deleted group " + id + " (its mocks were kept)"
+	case "POST /api/groups/{id}/enabled":
+		var b struct{ Enabled bool }
+		json.Unmarshal(body, &b)
+		res, _ := result.(map[string]any)
+		n := 0
+		if l, ok := res["changed"].([]uimocks.Mock); ok {
+			n = len(l)
+		}
+		return fmt.Sprintf("switched %s group %s (%d mocks)", map[bool]string{true: "on", false: "off"}[b.Enabled], id, n)
 	case "PUT /api/settings":
 		return "changed settings: " + describeSettings(body)
 	case "POST /api/pending/{id}/edit":
@@ -127,6 +148,16 @@ func describeChange(r *http.Request, body []byte, result any) string {
 		return "killed held flow " + id
 	case "POST /api/pending/resume-all":
 		return "resumed all held flows"
+	case "POST /api/flows/{id}/pin":
+		f, _ := result.(flowlog.Summary)
+		verb := "unpinned"
+		if f.Pinned {
+			verb = "pinned"
+		}
+		return fmt.Sprintf("%s flow %s (%s %s)", verb, f.ID, f.Method, f.URL)
+	case "DELETE /api/flows":
+		n, _ := result.(map[string]int)
+		return fmt.Sprintf("cleared the traffic log (%d flows)", n["cleared"])
 	}
 	return r.Method + " " + r.URL.Path
 }
@@ -156,7 +187,8 @@ func describeSettings(body []byte) string {
 		case "watch":
 			var hosts []string
 			json.Unmarshal(raw, &hosts)
-			parts = append(parts, "watched hosts ["+strings.Join(hosts, ", ")+"]")
+			// as saved: duplicates dropped, lower case
+			parts = append(parts, "watched hosts ["+strings.Join(settings.CleanHosts(hosts), ", ")+"]")
 		case "watch_charles":
 			parts = append(parts, "Charles's hosts watched "+onOff(raw))
 		case "keep_credentials":

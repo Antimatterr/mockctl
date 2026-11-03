@@ -5,6 +5,9 @@
   --hover: #eef1f4; --sel: #dbeafe; --code: #f6f8fa; --held-bg: #fff1e6;
   --blue: #0969da; --green: #1a7f37; --red: #cf222e; --orange: #c2410c; --amber: #9a6700;
   --purple: #8250df; --grey: #6e7781;
+  /* syntax colours for bodies */
+  --tk-key: #0550ae; --tk-str: #0a3069; --tk-const: #953800; --tk-tag: #116329; --tk-kw: #cf222e;
+  --tk-type: #8250df; --tk-comment: #6e7781;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -13,6 +16,8 @@
     --hover: #1c2330; --sel: #1f3350; --code: #0d1117; --held-bg: #3a2312;
     --blue: #4493f8; --green: #3fb950; --red: #f85149; --orange: #f0883e; --amber: #d29922;
     --purple: #a371f7; --grey: #8b949e;
+    --tk-key: #79c0ff; --tk-str: #a5d6ff; --tk-const: #ffa657; --tk-tag: #7ee787; --tk-kw: #ff7b72;
+    --tk-type: #d2a8ff; --tk-comment: #8b949e;
   }
 }
 * { box-sizing: border-box; }
@@ -166,6 +171,8 @@ button.mocked { color: var(--purple); border-color: color-mix(in srgb, var(--pur
 .row.held { background: var(--held-bg); box-shadow: inset 3px 0 var(--orange); }
 .row.error .st { color: var(--red); }
 .row.sel { background: var(--sel); }
+.row.pinned { box-shadow: inset 4px 0 var(--purple); }
+button.pins.on, button.pin.on { border-color: var(--purple); background: color-mix(in srgb, var(--purple) 16%, var(--panel)); }
 
 /* flow detail drawer */
 #detail { flex: 0 0 52%; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
@@ -246,3 +253,56 @@ pre.diff > div { min-height: 1.45em; padding: 0 8px; }
   .pill.hot { animation: none; }
   .switch span, .switch span::before { transition: none; }
 }
+
+/* body editor / viewer (CodeMirror; see components/CodeEditor.tsx) */
+.code { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.code-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.code-bar select { padding: 0 4px; }
+.code-host { min-width: 0; }
+.code-host.fixed { resize: vertical; overflow: hidden; min-height: 80px; }
+.code-host.fixed .cm-editor { height: 100%; }
+.code-host .cm-editor { max-width: 100%; }
+.tok-key { color: var(--tk-key); }
+.tok-str { color: var(--tk-str); }
+.tok-const { color: var(--tk-const); }
+.tok-tag { color: var(--tk-tag); }
+.tok-kw { color: var(--tk-kw); }
+.tok-type, .tok-meta { color: var(--tk-type); }
+.tok-comment { color: var(--tk-comment); font-style: italic; }
+.tok-punct { color: var(--muted); }
+.tok-invalid { color: var(--red); text-decoration: underline wavy; }
+.tok-link { text-decoration: underline; }
+.tok-strong { font-weight: 600; }
+
+/* a switched-on mock that never acts: an earlier one matches its requests first */
+.mock.shadowed .mline { opacity: .55; }
+.shadow-note { margin-top: 4px; padding: 3px 6px; border-radius: 6px; color: var(--amber); background: color-mix(in srgb, var(--amber) 12%, transparent); cursor: default; }
+.shadow-note button { margin-left: 2px; }
+.toast button { margin-left: 8px; }
+
+/* mock groups and drag and drop (MocksPanel.tsx) */
+.group { list-style: none; border-bottom: 1px solid var(--line); }
+.ghead {
+  display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 2px; cursor: pointer; user-select: none;
+  background: color-mix(in srgb, var(--hover) 70%, transparent);
+}
+.ghead .chev { border: 0; background: none; padding: 0 4px; color: var(--muted); font-size: 12px; }
+.ghead .switch { flex: none; }
+.gname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.gname-input { flex: 1; min-width: 0; padding: 1px 4px; font-weight: 600; }
+button.ghost { border-color: transparent; background: none; color: var(--muted); }
+.ghead:not(:hover) button.ghost { visibility: hidden; }
+.gbody { list-style: none; margin: 0; padding: 0; }
+.gbody .mock { padding-left: 18px; }
+.gbody .mock:last-child { border-bottom: 0; }
+.gempty { padding: 8px 12px 10px 30px; color: var(--muted); font-size: 12px; }
+.nogroup { padding: 6px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); text-transform: uppercase; letter-spacing: .04em; }
+.nogroup .muted { text-transform: none; letter-spacing: 0; }
+.grip { flex: none; width: 10px; margin: 1px -4px 0 -6px; color: var(--muted); cursor: grab; visibility: hidden; font-size: 12px; line-height: 18px; }
+.mock:hover .grip { visibility: visible; }
+.mock.dragging, .group.dragging { opacity: .4; }
+.mock.drop-before { box-shadow: inset 0 2px var(--blue); }
+.mock.drop-after { box-shadow: inset 0 -2px var(--blue); }
+.group.drop-into > .ghead, .nogroup.drop-into { outline: 2px dashed var(--blue); outline-offset: -2px; }
+.group.gdrop-before { box-shadow: inset 0 3px var(--blue); }
+.group.gdrop-after { box-shadow: inset 0 -3px var(--blue); }

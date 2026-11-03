@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -55,7 +57,7 @@ func newTestServer(t *testing.T, controlAddr string) *Server {
 		Holds: holds, Flows: flows, Engine: eng, Mocks: mocks, Bus: bus, Settings: cfg,
 		ApplyWatch: func() {}, CharlesHosts: func() []string { return nil },
 		Web: fstest.MapFS{
-			"index.html":         {Data: []byte("<!doctype html><title>dashboard</title>")},
+			"index.html":         {Data: []byte("<!doctype html><html><head><title>dashboard</title></head><body></body></html>")},
 			"assets/index-1a.js": {Data: []byte("console.log(1)")},
 		},
 		Token: testToken, ControlAddr: controlAddr,
@@ -250,9 +252,9 @@ func TestAssets(t *testing.T) {
 	}
 }
 
-func TestDashboardNotBuilt(t *testing.T) {
-	s := &Server{Web: fstest.MapFS{}, Token: testToken, ControlAddr: "127.0.0.1:8890"}
-	h := s.Handler()
+// signIn does what `mock open` and the browser do, and returns the session cookie.
+func signIn(t *testing.T, h http.Handler) *http.Cookie {
+	t.Helper()
 	w := req(h, "POST", "/api/login-code", map[string]string{"X-Mock-Token": testToken}, nil)
 	var code struct{ URL string }
 	if err := json.Unmarshal(w.Body.Bytes(), &code); err != nil || code.URL == "" {
@@ -266,6 +268,43 @@ func TestDashboardNotBuilt(t *testing.T) {
 	if session == nil {
 		t.Fatalf("no session cookie after login: %d", login.Code)
 	}
+	return session
+}
+
+// The page may add <style> elements only with its own nonce (the body editor
+// needs that); a new nonce per load, and every other response keeps the strict policy.
+func TestDashboardStyleNonce(t *testing.T) {
+	h, _ := newServer(t)
+	session := signIn(t, h)
+	nonceRe := regexp.MustCompile(`<meta name="csp-nonce" content="([A-Za-z0-9+/=]{24})"></head>`)
+	var seen []string
+	for range 2 {
+		w := req(h, "GET", "/", nil, session)
+		m := nonceRe.FindStringSubmatch(w.Body.String())
+		if w.Code != http.StatusOK || m == nil {
+			t.Fatalf("GET /: %d %q", w.Code, w.Body.String())
+		}
+		csp := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "style-src 'self' 'nonce-"+m[1]+"'") || strings.Contains(csp, "unsafe-inline") || !strings.HasPrefix(csp, basePolicy) {
+			t.Errorf("page CSP = %q, want the base policy plus style-src with nonce %s", csp, m[1])
+		}
+		seen = append(seen, m[1])
+	}
+	if seen[0] == seen[1] {
+		t.Error("two page loads got the same nonce")
+	}
+	if csp := req(h, "GET", "/api/status", map[string]string{"X-Mock-Token": testToken}, nil).Header().Get("Content-Security-Policy"); csp != basePolicy {
+		t.Errorf("API CSP = %q, want the base policy", csp)
+	}
+	if csp := req(h, "GET", "/", nil, nil).Header().Get("Content-Security-Policy"); csp != basePolicy {
+		t.Errorf("signed-out page CSP = %q, want the base policy (no nonce)", csp)
+	}
+}
+
+func TestDashboardNotBuilt(t *testing.T) {
+	s := &Server{Web: fstest.MapFS{}, Token: testToken, ControlAddr: "127.0.0.1:8890"}
+	h := s.Handler()
+	session := signIn(t, h)
 	if w := req(h, "GET", "/", nil, session); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "make build") {
 		t.Fatalf("GET / without a built dashboard: %d %q", w.Code, w.Body.String())
 	}
@@ -309,6 +348,9 @@ func TestChangesRecordWhoMadeThem(t *testing.T) {
 	if r := call("PUT", "/api/settings", `{"keep_credentials":true}`, token, nil); r.StatusCode != 200 {
 		t.Fatalf("settings: %d", r.StatusCode)
 	}
+	if r := call("DELETE", "/api/flows", "", token, nil); r.StatusCode != 200 {
+		t.Fatalf("clear traffic: %d", r.StatusCode)
+	}
 	call("GET", "/api/status", "", token, nil) // reading changes nothing
 
 	// A change made from the dashboard: signed in with a one-time link.
@@ -326,13 +368,14 @@ func TestChangesRecordWhoMadeThem(t *testing.T) {
 	}
 
 	changes := s.Changes() // newest first
-	if len(changes) != 4 {
-		t.Fatalf("changes = %+v, want 4 (a GET is not a change)", changes)
+	if len(changes) != 5 {
+		t.Fatalf("changes = %+v, want 5 (a GET is not a change)", changes)
 	}
 	me := fmt.Sprintf("(pid %d)", os.Getpid())
 	for i, want := range []struct{ what, by string }{
 		{"changed settings: watched hosts [api.example.com]", "dashboard"},
 		{"created a dashboard sign-in link", me},
+		{"cleared the traffic log (0 flows)", me},
 		{"changed settings: credentials kept in the log on", me},
 		{`added mock m1 "Items"`, me},
 	} {
@@ -419,4 +462,97 @@ func TestStatusCountsOpenDashboards(t *testing.T) {
 	waitFor(1)
 	closeDashboard()
 	waitFor(0)
+}
+
+// Pinning through the API: the flow survives Clear, and the change is recorded.
+func TestPinAFlow(t *testing.T) {
+	s := newTestServer(t, "127.0.0.1:8890")
+	h := s.Handler()
+	f := s.Flows.Begin(httptest.NewRequest("GET", "https://api.example.com/items", nil))
+	s.Flows.Finish(f, nil)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8890"+path, strings.NewReader(body))
+		r.Host = "127.0.0.1:8890"
+		r.Header.Set("X-Mock-Token", testToken)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := call("POST", "/api/flows/1/pin", `{"pinned":true}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"pinned":true`) {
+		t.Fatalf("pin: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("POST", "/api/flows/1/pin", `{}`); w.Code != http.StatusBadRequest {
+		t.Errorf("pin without a value: %d", w.Code)
+	}
+	if w := call("POST", "/api/flows/99/pin", `{"pinned":true}`); w.Code != http.StatusNotFound {
+		t.Errorf("pin an unknown flow: %d", w.Code)
+	}
+	call("DELETE", "/api/flows", "")
+	if list, _ := s.Flows.List(0, 0); len(list) != 1 || !list[0].Pinned {
+		t.Fatalf("after Clear: %+v", list)
+	}
+	var st Status
+	json.Unmarshal(call("GET", "/api/status", "").Body.Bytes(), &st)
+	if st.Pinned != 1 {
+		t.Errorf("status pinned = %d", st.Pinned)
+	}
+	if ch := s.Changes(); len(ch) < 2 || ch[1].What != "pinned flow f-000001 (GET https://api.example.com/items)" {
+		t.Errorf("changes = %+v", ch)
+	}
+}
+
+// Groups through the API: create, move a mock in with a layout, switch the
+// group off, rename, delete; each change is recorded.
+func TestGroupsAPI(t *testing.T) {
+	s := newTestServer(t, "127.0.0.1:8890")
+	h := s.Handler()
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8890"+path, strings.NewReader(body))
+		r.Host = "127.0.0.1:8890"
+		r.Header.Set("X-Mock-Token", testToken)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	call("POST", "/api/mocks", `{"host":"h","path":"/a","body":"a"}`)
+	call("POST", "/api/mocks", `{"host":"h","path":"/b","body":"b"}`)
+	if w := call("POST", "/api/groups", `{"name":"Launch fails"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"g1"`) {
+		t.Fatalf("create group: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("POST", "/api/groups", `{"name":""}`); w.Code != http.StatusBadRequest {
+		t.Errorf("a group without a name: %d", w.Code)
+	}
+	w := call("PUT", "/api/mocks/layout", `{"groups":["g1"],"mocks":[{"id":"m2","group":"g1"},{"id":"m1","group":""}]}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"groups":[{"id":"g1","name":"Launch fails"}]`) {
+		t.Fatalf("layout: %d %s", w.Code, w.Body.String())
+	}
+	if l := s.Mocks.List(); l[0].ID != "m2" || l[0].Group != "g1" {
+		t.Errorf("after layout: %+v", l)
+	}
+	if w := call("PUT", "/api/mocks/layout", `{"groups":["g1"],"mocks":[{"id":"m2","group":"g1"}]}`); w.Code != http.StatusBadRequest {
+		t.Errorf("a layout missing a mock: %d", w.Code)
+	}
+	if w := call("POST", "/api/groups/g1/enabled", `{"enabled":false}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"m2"`) {
+		t.Errorf("group off: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("PUT", "/api/groups/g1", `{"name":"Launch errors"}`); w.Code != 200 {
+		t.Errorf("rename: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("DELETE", "/api/groups/g9", ""); w.Code != http.StatusNotFound {
+		t.Errorf("delete an unknown group: %d", w.Code)
+	}
+	if w := call("DELETE", "/api/groups/g1", ""); w.Code != 200 {
+		t.Errorf("delete: %d", w.Code)
+	}
+	var what []string
+	for _, c := range s.Changes() {
+		what = append(what, c.What)
+	}
+	for _, want := range []string{`created group g1 "Launch fails"`, "rearranged the mocks (order and groups)", "switched off group g1 (1 mocks)", `renamed group g1 to "Launch errors"`, "deleted group g1 (its mocks were kept)"} {
+		if !slices.Contains(what, want) {
+			t.Errorf("change %q not recorded in %q", want, what)
+		}
+	}
 }

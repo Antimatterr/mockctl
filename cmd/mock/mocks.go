@@ -18,29 +18,99 @@ func mocksCmd() *cobra.Command {
 		Short: "Mocks: pasted responses, request changes and pauses (list; add, update, on, off, rm, show)",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			list, err := fetchMocks()
+			list, groups, err := fetchMocksAndGroups()
 			if err != nil {
 				return err
 			}
 			if flagJSON {
 				return printJSON(list)
 			}
-			if len(list) == 0 {
+			if len(list) == 0 && len(groups) == 0 {
 				fmt.Println("no dashboard mocks yet: `mock mocks add --host … --path … --body …` or use the dashboard")
 			}
-			for _, m := range list {
-				mark := "○"
-				if m.Enabled {
-					mark = "●"
+			// In the order they act: each group's mocks, then the ones in no group.
+			indent := ""
+			heading := func(title string) {
+				fmt.Println(title)
+				indent = "  "
+			}
+			for _, g := range groups {
+				heading(fmt.Sprintf("▾ %s (%s)", g.Name, g.ID))
+				for _, m := range list {
+					if m.Group == g.ID {
+						printMockLine(list, m, indent)
+					}
 				}
-				fmt.Printf("%s %-4s %s  (hits %d)\n", mark, m.ID, describeMock(m), m.Hits)
+			}
+			if len(groups) > 0 {
+				heading("not in a group")
+			}
+			for _, m := range list {
+				if m.Group == "" {
+					printMockLine(list, m, indent)
+				}
 			}
 			return nil
 		},
 	}
 	c.AddCommand(mockAddCmd(false), mockAddCmd(true), mockShowCmd(),
-		mockToggleCmd("on", true), mockToggleCmd("off", false), mockRmCmd())
+		mockToggleCmd("on", true), mockToggleCmd("off", false), mockUseCmd(), mockMoveCmd(), mockRmCmd())
 	return c
+}
+
+func printMockLine(list []uimocks.Mock, m uimocks.Mock, indent string) {
+	mark := "○"
+	if m.Enabled {
+		mark = "●"
+	}
+	fmt.Printf("%s%s %-4s %s  (hits %d)\n", indent, mark, m.ID, describeMock(m), m.Hits)
+	if m.ShadowedBy != "" {
+		fmt.Printf("%s       ⚠ never acts: %s matches these requests first (`mock mocks use %s` switches it off)\n", indent, nameOf(list, m.ShadowedBy), m.ID)
+	}
+}
+
+// nameOf is "m6 (V1)": a mock's id and label, for notes.
+func nameOf(list []uimocks.Mock, id string) string {
+	for _, m := range list {
+		if m.ID == id && m.Label != "" {
+			return fmt.Sprintf("%s (%s)", id, m.Label)
+		}
+	}
+	return id
+}
+
+// mockUseCmd switches a mock on, and off every mock in front of it that
+// matches the same requests: the way to pick V2 over V1.
+func mockUseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "use <id>",
+		Short:   "Switch a mock on, and off the mocks that would answer its requests before it (pick V2 over V1)",
+		Example: "  mock mocks use m7",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			c, err := api()
+			if err != nil {
+				return err
+			}
+			var m uimocks.Mock
+			for i := 0; i < 10; i++ {
+				m = uimocks.Mock{} // a fresh value: a reply without shadowed_by must not keep the last one
+				if err := c.Post("/api/mocks/"+url.PathEscape(args[0])+"/enabled", map[string]bool{"enabled": true}, &m); err != nil {
+					return err
+				}
+				if m.ShadowedBy == "" {
+					break
+				}
+				var off uimocks.Mock
+				if err := c.Post("/api/mocks/"+url.PathEscape(m.ShadowedBy)+"/enabled", map[string]bool{"enabled": false}, &off); err != nil {
+					return err
+				}
+				fmt.Printf("OFF %s: %s\n", off.ID, describeMock(off))
+			}
+			fmt.Printf("ON  %s: %s\n", m.ID, describeMock(m))
+			return nil
+		},
+	}
 }
 
 func describeMock(m uimocks.Mock) string {
@@ -76,7 +146,7 @@ func fetchMocks() ([]uimocks.Mock, error) {
 func mockAddCmd(update bool) *cobra.Command {
 	var in uimocks.Input
 	var headers, rmHeaders []string
-	var body string
+	var body, group string
 	var off bool
 	c := &cobra.Command{
 		Use:   "add --host <glob> --path <glob> [--body <text|@file|->]",
@@ -151,6 +221,13 @@ func mockAddCmd(update bool) *cobra.Command {
 			on := !off
 			in.Enabled = &on
 		}
+		if set("group") {
+			gid, err := groupID(group)
+			if err != nil {
+				return err
+			}
+			in.Group = &gid
+		}
 		var m uimocks.Mock
 		if update {
 			err = cl.Do(context.Background(), http.MethodPut, "/api/mocks/"+url.PathEscape(args[0]), in, &m)
@@ -182,6 +259,7 @@ func mockAddCmd(update bool) *cobra.Command {
 	f.StringArrayVar(&rmHeaders, "rm-header", nil, "request header to remove (repeatable; request mocks)")
 	f.StringVar(&body, "body", "", "body: literal text, @file, or - for stdin")
 	f.BoolVar(&off, "off", false, "save it switched off")
+	f.StringVar(&group, "group", "", "the group to put it in (a name or id; `none` takes it out)")
 	return c
 }
 
@@ -229,6 +307,9 @@ func mockToggleCmd(name string, on bool) *cobra.Command {
 					return err
 				}
 				fmt.Printf("%s %s: %s\n", strings.ToUpper(name), m.ID, describeMock(m))
+			}
+			if on {
+				warnShadowed(args) // one just switched on can't act, or stops another acting
 			}
 			return nil
 		},

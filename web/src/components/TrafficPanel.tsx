@@ -1,7 +1,8 @@
 // The live traffic table. Only the rows in view (plus a margin) exist in the
 // DOM, so 500 flows cost the same to render as 30, and new flows never re-render old rows.
-import { batch, createEffect, createMemo, createSelector, createSignal, For, on, onCleanup, onMount } from 'solid-js';
-import { clearView, filters, flow, flowIds, ruleName, selectedFlow, selectFlow, setFilters } from '../store';
+import { batch, createEffect, createMemo, createSelector, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
+import { clearTraffic, filters, flow, flowIds, ruleName, selectedFlow, selectFlow, setFilters } from '../store';
+import { guard } from '../toast';
 import type { FlowSummary } from '../types';
 import { fmtDuration, fmtTime, isStatic, plural, statusClass, statusText } from '../util';
 import { Badges } from './common';
@@ -11,10 +12,12 @@ export const ROW_H = 22; // px; must match .row in styles.css
 const HEAD_H = 26; // px; must match .thead
 const OVERSCAN = 10;
 
-function visible(f: FlowSummary, q: string, hidePass: boolean, hideStatic: boolean): boolean {
+function visible(f: FlowSummary, q: string, hidePass: boolean, hideStatic: boolean, pinnedOnly: boolean): boolean {
+  if (pinnedOnly && !f.pinned) return false;
   const acts = f.actions ?? [];
-  if (hidePass && acts.length && acts.every((a) => a === 'PASS')) return false;
-  if (hideStatic && isStatic(f)) return false;
+  // A pinned flow was kept on purpose: the hide-PASS and hide-static filters leave it.
+  if (!f.pinned && hidePass && acts.length && acts.every((a) => a === 'PASS')) return false;
+  if (!f.pinned && hideStatic && isStatic(f)) return false;
   return (
     !q ||
     (f.url ?? '').toLowerCase().includes(q) ||
@@ -25,9 +28,10 @@ function visible(f: FlowSummary, q: string, hidePass: boolean, hideStatic: boole
 export function TrafficPanel() {
   const shown = createMemo(() => {
     const q = filters.q.trim().toLowerCase();
-    const { hidePass, hideStatic } = filters;
-    return flowIds().filter((id) => visible(flow(id)!, q, hidePass, hideStatic));
+    const { hidePass, hideStatic, pinnedOnly } = filters;
+    return flowIds().filter((id) => visible(flow(id)!, q, hidePass, hideStatic, pinnedOnly));
   });
+  const pinnedCount = createMemo(() => flowIds().filter((id) => flow(id)?.pinned).length);
   const count = () => {
     const n = shown().length;
     const total = flowIds().length;
@@ -55,8 +59,29 @@ export function TrafficPanel() {
         <label>
           <input type="checkbox" checked={filters.autoscroll} onChange={(e) => setFilters('autoscroll', e.currentTarget.checked)} /> auto-scroll
         </label>
-        <button type="button" title="Clear the table (client-side only)" onClick={clearView}>
-          Clear view
+        <Show when={pinnedCount() || filters.pinnedOnly}>
+          <button
+            type="button"
+            class="pins"
+            classList={{ on: filters.pinnedOnly }}
+            aria-pressed={filters.pinnedOnly}
+            disabled={!pinnedCount() && !filters.pinnedOnly}
+            title={
+              pinnedCount()
+                ? 'Show only pinned requests. Pinned requests stay through Clear.'
+                : 'No pinned requests yet: pin one from its detail pane to keep it through Clear.'
+            }
+            onClick={() => setFilters('pinnedOnly', (v) => !v)}
+          >
+            📌 {pinnedCount()}
+          </button>
+        </Show>
+        <button
+          type="button"
+          title="Delete the captured traffic from mock: here, in `mock log` and for Claude. Pinned requests and requests still in progress stay."
+          onClick={() => guard(clearTraffic())}
+        >
+          Clear
         </button>
         <span class="muted small">{count()}</span>
       </div>
@@ -174,11 +199,13 @@ function Row(props: { id: string; top: number; selected: boolean }) {
     <div
       class="row"
       role="row"
-      classList={{ held: f().state === 'held', error: !!f().error, sel: props.selected }}
+      classList={{ held: f().state === 'held', error: !!f().error, sel: props.selected, pinned: !!f().pinned }}
       style={{ transform: `translateY(${props.top}px)` }}
       onClick={() => selectFlow(props.id)}
     >
-      <span class="mono muted">{fmtTime(f().start)}</span>
+      <span class="mono muted" title={f().pinned ? 'Pinned: stays through Clear' : undefined}>
+        {fmtTime(f().start)}
+      </span>
       <span class="mono">{f().method}</span>
       <span class="mono" title={f().host}>
         {f().host}

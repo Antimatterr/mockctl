@@ -69,7 +69,8 @@ Bodies are always shown decoded: gzip/br/zstd/deflate have already been removed.
   "rules": ["ui/m3"],               // keys of the mocks that acted
   "error": "",
   "state": "active",                // active | held | done
-  "content_type": "application/json" // response Content-Type, "" until there is a response
+  "content_type": "application/json", // response Content-Type, "" until there is a response
+  "pinned": true                    // kept through Clear and new traffic; omitted when false
 }
 ```
 
@@ -149,7 +150,7 @@ JSON paths use dots, with `[n]` for an array index and `[*]` for every element. 
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/api/status` | `{version, mode, proxy_addr, control_addr, ports_held_by, upstream, ca, started_at, pending, flows, watching: [host patterns], mocks_total, mocks_enabled}`; `ports_held_by` is `launchd` (the LaunchAgent holds the ports, so a crash can't free them) or `mock`; `refused` lists hosts whose clients refused mock's certificate: `[{host, count, reason, last, passed_through}]` (watched hosts are passed through after two refusals, until mock restarts) |
+| GET | `/api/status` | `{version, mode, proxy_addr, control_addr, ports_held_by, upstream, ca, started_at, pending, flows, watching: [host patterns], mocks_total, mocks_enabled, pinned}`; `ports_held_by` is `launchd` (the LaunchAgent holds the ports, so a crash can't free them) or `mock`; `refused` lists hosts whose clients refused mock's certificate: `[{host, count, reason, last, passed_through}]` (watched hosts are passed through after two refusals, until mock restarts) |
 
 `mode` is `charles`, `standalone`, or `""` before `mock setup` has run.
 
@@ -170,8 +171,11 @@ Notes:
 
 Mocks are created in the dashboard or with `mock mocks add`. They are stored inline in `state/mocks.json`, never as separate files.
 
+Groups (`{id: "g1", name: "Launch failures"}`) are named sets of mocks, shown as folders in the dashboard.
+
 Rules:
-- Enabled mocks run in creation order.
+- Enabled mocks run in list order: the groups in their order, each with its mocks in order, then the mocks in no group.
+  New mocks go to the end of their group (or of the list).
 - The first matching **response** mock answers the request; the server is never called.
 - Every matching **request** mock changes the outgoing request.
 - The first matching **pause** mock holds the flow (see "Held flows").
@@ -193,7 +197,11 @@ Mock:
   "remove_headers": ["X-Foo"],      // request kind only
   "body": "{...}",                  // response kind: the response body (null = empty); request kind: replacement body, null = keep the original
   "phase": "request",               // pause kind only: request | response | both (default request)
+  "group": "g1",                    // the group it is in; omitted for none. In input: a group id, "" for none; left out on
+                                    // update, the mock stays in its group. A mock that changes group goes to its end
   "hits": 3,                        // read-only
+  "shadowed_by": "m2",              // read-only, omitted if none: an earlier switched-on mock of the same kind (response
+                                    // or pause) that matches every request this one does, so this one never acts
   "created": "2026-10-31T10:00:00Z",// read-only
   "updated": "2026-10-31T10:00:00Z" // read-only
 }
@@ -206,7 +214,12 @@ Mock:
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/mocks` | | `{mocks: [Mock]}` in creation order |
+| GET | `/api/mocks` | | `{mocks: [Mock], groups: [Group]}`, mocks in the order they act (see below) |
+| PUT | `/api/mocks/layout` | `{groups: [group ids], mocks: [{id, group}]}` | `{mocks, groups}`: rearranges everything at once (the dashboard's drag and drop). Must list every group and every mock exactly once; 400 otherwise |
+| POST | `/api/groups` | `{name}` | the new `Group`, after the others (names are unique, any case, at most 60 characters) |
+| PUT | `/api/groups/{id}` | `{name}` | the renamed `Group` |
+| DELETE | `/api/groups/{id}` | | `{ok: true}`: the group goes, its mocks stay, in no group, where they were in the order |
+| POST | `/api/groups/{id}/enabled` | `{enabled: bool}` | `{changed: [Mock]}`. Off: every mock in the group. On: every one except those that could never act beside the group's switched-on mocks (one an earlier member covers, or one that would cover a later member already on), so of two versions of one mock only one comes on |
 | POST | `/api/mocks` | Mock (id/hits/created/updated ignored) | the created Mock |
 | PUT | `/api/mocks/{id}` | Mock (full replacement; id/hits/created ignored) | the updated Mock |
 | POST | `/api/mocks/{id}/enabled` | `{enabled: bool}` | the updated Mock |
@@ -216,12 +229,14 @@ Validation problems return 400 `{error}` and an unknown id returns 404.
 
 ### Flows (traffic log)
 
-The log is a ring buffer holding the last 500 flows.
+The log is a ring buffer holding the last 500 flows, plus any pinned ones.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/flows?since=<seq>&limit=<n>` | | `{flows: [FlowSummary], last_seq}`, oldest first, only `seq > since` |
 | GET | `/api/flows/{id}` | | `FlowDetail` |
+| DELETE | `/api/flows` | | `{cleared: n}`: deletes every finished flow and its bodies (the dashboard's **Clear**, `mock log --clear`). Pinned flows stay, and so do flows still in progress or held. Sequence numbers keep counting. |
+| POST | `/api/flows/{id}/pin` | `{pinned: bool}` | the `FlowSummary`. A pinned flow stays through Clear and is never pushed out of the log by new traffic, until mock serve stops. At most 50 (400 beyond that); an unknown flow is 404. Dashboards get a `flow` event. |
 
 ### Held flows (pause & edit)
 
@@ -248,6 +263,7 @@ The log is a ring buffer holding the last 500 flows.
 | `status` | `{}`; refetch `/api/status` (e.g. the watched hosts changed) |
 | `mocks` | `{}`; refetch `/api/mocks` and `/api/status` |
 | `change` | a `Change` as in `/api/changes`, when something changes mock through the API |
+| `cleared` | `{cleared, kept}`: the traffic log was cleared; drop every flow and refetch `/api/flows` (what is left is still in progress) |
 
 A `: ping` comment is sent every 15 s.
 
@@ -255,6 +271,8 @@ A `: ping` comment is sent every 15 s.
 
 The dashboard is built by Vite into `web/dist` and embedded with `go:embed`:
 
-- `GET /` → `web/dist/index.html`, for signed-in sessions only (`503` if the binary was built without the dashboard).
+- `GET /` → `web/dist/index.html`, for signed-in sessions only (`503` if the binary was built without the dashboard). Each load
+  gets a fresh nonce, in `<meta name="csp-nonce">` and in the page's policy (`style-src 'self' 'nonce-…'`), so the body editor
+  may add its `<style>` elements; every other response has the base policy, which allows no inline styles.
 - `GET /assets/*` → `web/dist/assets/*`: JS and CSS whose file names carry a content hash, so they are sent with
   `Cache-Control: public, max-age=31536000, immutable`. Directories and unknown files are `404`.

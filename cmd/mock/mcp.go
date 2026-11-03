@@ -135,17 +135,39 @@ func newMCPServer() *mcp.Server {
 			}, nil
 		})
 
-	addTool(s, "list_mocks", "Every mock, in the order they run, without bodies (use get_mock for one with its body).", readOnly,
+	addTool(s, "list_mocks", "Every mock, in the order they act, without bodies (use get_mock for one with its body), and the groups. The first switched-on response (or pause) mock that matches a request acts; shadowed_by names an earlier one that matches all of a mock's requests, so that mock never acts. Groups come first, in order, then the mocks in no group.", readOnly,
 		func(ctx context.Context, c *client.Client, _ struct{}) (any, error) {
-			list, err := mcpMocks(ctx, c)
-			if err != nil {
+			var out struct {
+				Mocks  []uimocks.Mock  `json:"mocks"`
+				Groups []uimocks.Group `json:"groups"`
+			}
+			if err := c.Do(ctx, http.MethodGet, "/api/mocks", nil, &out); err != nil {
 				return nil, err
 			}
-			lines := make([]mockLine, 0, len(list))
-			for _, m := range list {
+			lines := make([]mockLine, 0, len(out.Mocks))
+			for _, m := range out.Mocks {
 				lines = append(lines, withoutBody(m))
 			}
-			return map[string]any{"mocks": lines}, nil
+			return map[string]any{"mocks": lines, "groups": out.Groups}, nil
+		})
+
+	addTool(s, "set_group_enabled", "Switch every mock in a group on or off (a group is a set of mocks, e.g. one scenario). Ask the user before switching off mocks they made.", idempotent,
+		func(ctx context.Context, c *client.Client, in groupEnabledArgs) (any, error) {
+			id, err := mcpGroupID(ctx, c, in.Group)
+			if err != nil || id == "" {
+				return nil, cmpOr(err, fmt.Errorf("give a group name or id"))
+			}
+			var out struct {
+				Changed []uimocks.Mock `json:"changed"`
+			}
+			if err := c.Do(ctx, http.MethodPost, "/api/groups/"+url.PathEscape(id)+"/enabled", map[string]bool{"enabled": in.Enabled}, &out); err != nil {
+				return nil, err
+			}
+			lines := make([]mockLine, 0, len(out.Changed))
+			for _, m := range out.Changed {
+				lines = append(lines, withoutBody(m))
+			}
+			return map[string]any{"changed": lines}, nil
 		})
 
 	addTool(s, "get_mock", "One mock, including its body (cut to max_body bytes).", readOnly,
@@ -203,8 +225,16 @@ func newMCPServer() *mcp.Server {
 	// ---------- changes ----------
 	addTool(s, "add_mock", "Add a mock. kind response: answer matching requests with this response (the server is not called). kind request: change matching outgoing requests. kind pause: hold matching flows for edit_held.", additive,
 		func(ctx context.Context, c *client.Client, in addMockArgs) (any, error) {
+			input := in.input()
+			if in.Group != "" {
+				id, err := mcpGroupID(ctx, c, in.Group)
+				if err != nil {
+					return nil, err
+				}
+				input.Group = &id
+			}
 			var m uimocks.Mock
-			if err := c.Do(ctx, http.MethodPost, "/api/mocks", in.input(), &m); err != nil {
+			if err := c.Do(ctx, http.MethodPost, "/api/mocks", input, &m); err != nil {
 				return nil, err
 			}
 			return withoutBody(m), nil
@@ -216,8 +246,16 @@ func newMCPServer() *mcp.Server {
 			if err != nil {
 				return nil, err
 			}
+			input := in.apply(cur)
+			if in.Group != nil {
+				id, err := mcpGroupID(ctx, c, *in.Group)
+				if err != nil {
+					return nil, err
+				}
+				input.Group = &id
+			}
 			var m uimocks.Mock
-			if err := c.Do(ctx, http.MethodPut, "/api/mocks/"+url.PathEscape(in.ID), in.apply(cur), &m); err != nil {
+			if err := c.Do(ctx, http.MethodPut, "/api/mocks/"+url.PathEscape(in.ID), input, &m); err != nil {
 				return nil, err
 			}
 			return withoutBody(m), nil
@@ -299,6 +337,24 @@ func newMCPServer() *mcp.Server {
 				return nil, err
 			}
 			return map[string]any{"killed": in.ID}, nil
+		})
+
+	addTool(s, "pin_flow", "Pin or unpin a flow. Pinned flows stay through clear_traffic and are never pushed out of the log by new traffic (until mock serve stops), e.g. to compare a request before and after a change. At most 50.", idempotent,
+		func(ctx context.Context, c *client.Client, in pinArgs) (any, error) {
+			var f flowlog.Summary
+			if err := c.Do(ctx, http.MethodPost, "/api/flows/"+url.PathEscape(in.ID)+"/pin", map[string]bool{"pinned": in.Pinned}, &f); err != nil {
+				return nil, err
+			}
+			return newFlowLine(f), nil
+		})
+
+	addTool(s, "clear_traffic", "Delete the captured traffic from mock's log, for the dashboard and the CLI too (pinned flows and requests still in progress stay). Ask the user first: they may be looking at it.", destructive,
+		func(ctx context.Context, c *client.Client, _ struct{}) (any, error) {
+			var out map[string]int
+			if err := c.Do(ctx, http.MethodDelete, "/api/flows", nil, &out); err != nil {
+				return nil, err
+			}
+			return out, nil
 		})
 
 	addTool(s, "set_watch", "Add or remove watched hosts. Watched hosts are decrypted and logged even without a mock, so their traffic shows in list_flows. Entries are host names or globs, not URLs: example.com, *.example.com.", idempotent,
@@ -431,6 +487,7 @@ type flowLine struct {
 	Actions     []string `json:"actions,omitempty"`
 	Rules       []string `json:"rules,omitempty"`
 	State       string   `json:"state,omitempty"` // omitted once done
+	Pinned      bool     `json:"pinned,omitempty"`
 	ContentType string   `json:"content_type,omitempty"`
 	Error       string   `json:"error,omitempty"`
 }
@@ -438,7 +495,7 @@ type flowLine struct {
 func newFlowLine(f flowlog.Summary) flowLine {
 	l := flowLine{
 		ID: f.ID, Seq: f.Seq, Time: f.Start.Local().Format("15:04:05.000"), Method: f.Method, URL: f.URL, Status: f.Status,
-		MS: f.DurationMS, Actions: f.Actions, Rules: f.Rules, ContentType: f.ContentType, Error: f.Error,
+		MS: f.DurationMS, Actions: f.Actions, Rules: f.Rules, ContentType: f.ContentType, Error: f.Error, Pinned: f.Pinned,
 	}
 	if f.State != "done" {
 		l.State = f.State
@@ -509,6 +566,7 @@ type listFlowsArgs struct {
 	Method     string `json:"method,omitempty" jsonschema:"only this HTTP method"`
 	Status     int    `json:"status,omitempty" jsonschema:"only this response status"`
 	MockedOnly bool   `json:"mocked_only,omitempty" jsonschema:"only flows a mock matched"`
+	PinnedOnly bool   `json:"pinned_only,omitempty" jsonschema:"only pinned flows"`
 	Rule       string `json:"rule,omitempty" jsonschema:"only flows matched by a mock whose key contains this text, e.g. ui/m3"`
 	SinceSeq   int64  `json:"since_seq,omitempty" jsonschema:"only flows after this seq (last_seq of an earlier call gives just the new ones)"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"at most this many of the newest matching flows (default 50)"`
@@ -522,10 +580,16 @@ func (a listFlowsArgs) keep(f flowlog.Summary) bool {
 		a.Method != "" && !strings.EqualFold(f.Method, a.Method),
 		a.Status != 0 && f.Status != a.Status,
 		a.MockedOnly && len(f.Rules) == 0,
+		a.PinnedOnly && !f.Pinned,
 		a.Rule != "" && !contains(strings.Join(f.Rules, " "), a.Rule):
 		return false
 	}
 	return true
+}
+
+type pinArgs struct {
+	ID     string `json:"id" jsonschema:"flow id from list_flows, e.g. f-000042 or 42"`
+	Pinned bool   `json:"pinned" jsonschema:"true to pin, false to unpin"`
 }
 
 type getFlowArgs struct {
@@ -559,6 +623,7 @@ type addMockArgs struct {
 	Body          *string           `json:"body,omitempty" jsonschema:"kind response: the body to return; kind request: a replacement request body"`
 	Phase         string            `json:"phase,omitempty" jsonschema:"kind pause: request (default), response or both"`
 	Enabled       *bool             `json:"enabled,omitempty" jsonschema:"switched on (default true)"`
+	Group         string            `json:"group,omitempty" jsonschema:"the group to put it in, by name or id (list_mocks shows them)"`
 }
 
 func (a addMockArgs) input() uimocks.Input {
@@ -581,6 +646,7 @@ type updateMockArgs struct {
 	Body          *string           `json:"body,omitempty"`
 	Phase         *string           `json:"phase,omitempty"`
 	Enabled       *bool             `json:"enabled,omitempty"`
+	Group         *string           `json:"group,omitempty" jsonschema:"move it to this group (name or id; empty string for none), at its end"`
 }
 
 func (a updateMockArgs) apply(m uimocks.Mock) uimocks.Input {
@@ -615,6 +681,37 @@ func (a updateMockArgs) apply(m uimocks.Mock) uimocks.Input {
 		in.Enabled = a.Enabled
 	}
 	return in
+}
+
+type groupEnabledArgs struct {
+	Group   string `json:"group" jsonschema:"group name or id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// mcpGroupID turns a group name or id into an id ("" stays "": no group).
+func mcpGroupID(ctx context.Context, c *client.Client, nameOrID string) (string, error) {
+	if nameOrID == "" {
+		return "", nil
+	}
+	var out struct {
+		Groups []uimocks.Group `json:"groups"`
+	}
+	if err := c.Do(ctx, http.MethodGet, "/api/mocks", nil, &out); err != nil {
+		return "", err
+	}
+	for _, g := range out.Groups {
+		if g.ID == nameOrID || strings.EqualFold(g.Name, nameOrID) {
+			return g.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no group %q (list_mocks lists the groups)", nameOrID)
+}
+
+func cmpOr(err, fallback error) error {
+	if err != nil {
+		return err
+	}
+	return fallback
 }
 
 type setEnabledArgs struct {

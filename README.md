@@ -92,18 +92,35 @@ Notes:
 
 ## Using the dashboard (`mock open`)
 
-1. Use the app. Its requests appear under **Traffic**; "hide static" hides JS, CSS and images.
+1. Use the app. Its requests appear under **Traffic**; "hide static" hides JS, CSS and images. **Clear** deletes the captured traffic from mock itself (so a reload, `mock log` and Claude see it gone too); requests still in progress stay. **📌 Pin** (in a request's detail) keeps a request through Clear and new traffic, e.g. to compare before and after a change; the **📌** button in the Traffic header shows only pinned requests. Pins last until mock restarts.
 2. Click a request to open its details below the table (drag the pane's top edge to resize it; double-click the edge to reset). Open the **Response** tab and switch on **Mock this**. You get an editor prefilled with the real response. Paste or edit it, adjust **Match** (method, host, path), and **Save response mock**.
 3. To change what is *sent*, do the same on the **Request** tab. Only your edits are applied, so live cookies and auth tokens are never frozen into the mock.
 4. To edit a request by hand while it is in flight, click **⏸ Pause these**. Matching flows wait in the **Held** panel until you edit and resume them, or kill them (the client then sees a network failure). Held flows release themselves after 5 minutes.
 5. The **Mocks** list on the left switches mocks on and off; click a mock to edit it, or use **+ New** for a URL you have not seen yet.
 
+**Bodies** are shown and edited with syntax colours for JSON, HTML, XML, CSS and JavaScript (picked from the `Content-Type`, or guessed from the body; the menu above a body overrides it), with line numbers, folding and ⌘F search. **Format** pretty-prints a body: in an editor it is one ⌘Z-undoable step, in a captured request or response it is only for viewing (**Raw** goes back). JSON numbers keep every digit when formatted.
+
 **Match patterns.** In the host and path, `*` matches within one path segment and `**` matches across segments. Paths ignore case and the query string.
 
-**Which mock acts.** Mocks run in creation order:
+**Groups.** **+ Group** makes a named, collapsible group (double-click its name to rename it). Drag mocks into a group,
+out of it, or up and down; drag a group's header to move the whole group. A group's switch is on while any of its mocks
+is (the count says how many), and turns the group off or on, so a group works as a scenario ("Launch failures",
+"Hibernate"). Switching on brings on its mocks except ones that could never act: of two versions of one mock (V1, V2)
+only the top one, or the one already chosen. It also switches off mocks outside the group with the same match, with
+Undo. The mock editor's **Group** menu does the same without dragging. Deleting a group keeps
+its mocks.
+
+**Which mock acts.** Mocks run in list order, top first: the groups in order, then the mocks in no group (so dragging a
+mock higher makes it win):
 - the first matching response mock answers;
 - every matching request mock applies;
 - the first matching pause mock holds.
+
+So two switched-on response mocks for the same request (say **V1** and **V2**) can't both answer: the one higher in the
+list does. The other shows **⚠ Never answers: V1 matches these requests first** with a **Use this one** button, which
+switches V1 off. Switching a mock on also switches off any mock with exactly the same match (method, host, path), and
+the notice that says so has **Undo**. In a terminal, `mock mocks` shows the same warning and `mock mocks use m7` picks
+m7 over the mocks in front of it.
 
 Mocked responses carry an `X-Mockctl-Rule: ui/<id>` header, so you can spot them in Charles and devtools. Cross-origin callers get CORS headers automatically.
 
@@ -117,9 +134,13 @@ mock mocks add --method POST --host api.example.com --path /api/items --body @it
 mock mocks add --kind request --method POST --host '*.example.com' --path /api/machines/shutdown --body '{"force":true}'
 mock mocks add --kind pause --phase response --host '*.example.com' --path '/api/downloads/*'
 mock mocks off m2 ; mock mocks update m1 --status 503 ; mock mocks rm m1
+mock groups add 'Launch failures' ; mock mocks move m3 'Launch failures' ; mock groups off 'Launch failures'
+mock mocks add --group 'Launch failures' …        # straight into a group; `mock groups` lists them
 
 mock watch                      # which hosts show in Traffic; mock watch add|rm <host>, mock watch charles on|off
 mock log -f                     # live traffic: MOCK / REWRITE_REQ / HELD / PASS
+mock log --clear                # delete the captured traffic (the dashboard's Clear); pinned flows stay
+mock pin 42                     # keep flow 42 through Clear and new traffic; mock unpin 42 | --all, mock log --pinned
 mock flow 42                    # one flow in full, including the original before changes
 
 mock wait                       # blocks until something is held, then shows it
@@ -139,7 +160,7 @@ claude mcp add --scope user mock -- "$(command -v mock)" mcp
 - **Local only.** Claude Code starts `mock mcp` itself and talks to it over stdin/stdout. It opens no port; like the CLI, it uses mock serve's API on `127.0.0.1` with the token in `~/.mockctl/state`.
 - **What Claude can do:**
   - Read: status, traffic (`list_flows`, `get_flow`), mocks and held flows, and recent changes.
-  - Change: add, update, switch or delete mocks; wait for a held flow, then edit, resume or kill it; change the watched hosts.
+  - Change: add, update, switch or delete mocks; wait for a held flow, then edit, resume or kill it; change the watched hosts; clear the traffic log.
 - **What it can't do:** turn the macOS proxy on or off, trust a CA, switch modes, manage the background service, keep credentials in the log, or sign in to the dashboard. Those stay with you, in a terminal.
 - **You stay in control.** Claude Code asks before each tool call unless you allow it, and you can allow just the read-only ones. Changes show in `mock changes` and as dashboard notices, made by `mock ← claude`.
 - **What leaves your Mac:** whatever Claude reads, a flow's bodies say, becomes part of the conversation and is sent to Anthropic. Cookie and authorization values are hidden as traffic is captured, but bodies are not. Bodies are cut to 16 KB unless Claude asks for more, and traffic lists carry no bodies.

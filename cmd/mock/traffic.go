@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -20,7 +22,7 @@ import (
 )
 
 func logCmd() *cobra.Command {
-	var follow, matched bool
+	var follow, matched, clearLog, pinned bool
 	var rule string
 	var limit int
 	c := &cobra.Command{
@@ -32,7 +34,20 @@ func logCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if clearLog {
+				var out struct {
+					Cleared int `json:"cleared"`
+				}
+				if err := c.Do(context.Background(), http.MethodDelete, "/api/flows", nil, &out); err != nil {
+					return err
+				}
+				fmt.Printf("cleared %d flows from the traffic log (pinned ones and requests still in progress stay)\n", out.Cleared)
+				return nil
+			}
 			keep := func(f flowlog.Summary) bool {
+				if pinned && !f.Pinned {
+					return false
+				}
 				if matched && len(f.Rules) == 0 {
 					return false
 				}
@@ -75,6 +90,8 @@ func logCmd() *cobra.Command {
 	c.Flags().BoolVarP(&matched, "matched", "m", false, "only flows that matched a mock")
 	c.Flags().StringVar(&rule, "rule", "", "only flows whose mock key (ui/<id>) contains this text")
 	c.Flags().IntVarP(&limit, "limit", "n", 40, "how many recent flows to show first")
+	c.Flags().BoolVar(&pinned, "pinned", false, "only pinned flows (`mock pin`)")
+	c.Flags().BoolVar(&clearLog, "clear", false, "delete the captured traffic from mock's log (also empties the dashboard's Traffic)")
 	return c
 }
 
@@ -95,8 +112,65 @@ func printFlowLine(f flowlog.Summary) {
 	if f.Error != "" {
 		extra += "  ! " + f.Error
 	}
-	fmt.Printf("%s  %-8s %-6s %s %-22s %s%s\n", f.Start.Format("15:04:05.000"), f.ID, f.Method, status,
+	pin := " "
+	if f.Pinned {
+		pin = "📌"
+	}
+	fmt.Printf("%s %s %-8s %-6s %s %-22s %s%s\n", f.Start.Format("15:04:05.000"), pin, f.ID, f.Method, status,
 		strings.Join(f.Actions, ","), f.URL, extra)
+}
+
+// pinCmd is `mock pin` and `mock unpin`: pinned flows stay through
+// `mock log --clear` (and the dashboard's Clear) and are never pushed out of
+// the log by new traffic, until mock serve stops.
+func pinCmd(on bool) *cobra.Command {
+	var all bool
+	c := &cobra.Command{
+		Use:     "pin <flow-id>...",
+		Short:   "Keep flows through Clear and new traffic (e.g. to compare before and after a change)",
+		Example: "  mock pin 42\n  mock log --pinned",
+		RunE: func(_ *cobra.Command, ids []string) error {
+			c, err := api()
+			if err != nil {
+				return err
+			}
+			if all {
+				var out struct {
+					Flows []flowlog.Summary `json:"flows"`
+				}
+				if err := c.Get("/api/flows", &out); err != nil {
+					return err
+				}
+				for _, f := range out.Flows {
+					if f.Pinned {
+						ids = append(ids, f.ID)
+					}
+				}
+				if len(ids) == 0 {
+					fmt.Println("nothing is pinned")
+					return nil
+				}
+			}
+			if len(ids) == 0 {
+				return errors.New("give flow ids (from `mock log`)")
+			}
+			for _, id := range ids {
+				var f flowlog.Summary
+				if err := c.Post("/api/flows/"+url.PathEscape(id)+"/pin", map[string]bool{"pinned": on}, &f); err != nil {
+					return err
+				}
+				printFlowLine(f)
+			}
+			return nil
+		},
+	}
+	if !on {
+		c.Use = "unpin <flow-id>... | --all"
+		c.Short = "Stop keeping pinned flows: the next Clear deletes them"
+		c.Example = "  mock unpin 42\n  mock unpin --all"
+		c.Flags().BoolVar(&all, "all", false, "unpin every pinned flow")
+	}
+	return c
 }
 
 func flowCmd() *cobra.Command {

@@ -9,7 +9,7 @@ import { createStore, reconcile } from 'solid-js/store';
 import { api, whenSignedOut } from './api';
 import { addHeld, forgetHeld, loadPending, removeHeld, resetFreshHeld } from './held';
 import { guard, toast } from './toast';
-import type { FlowSummary, Mock, Status } from './types';
+import type { FlowSummary, Group, Mock, Status } from './types';
 import { ruleLabel } from './util';
 
 export const MAX_ROWS = 500;
@@ -42,10 +42,23 @@ const [mockState, setMockState] = createStore<{ list: Mock[] }>({ list: [] });
 export const mocks = () => mockState.list;
 const mockById = createRoot(() => createMemo(() => new Map(mockState.list.map((m) => [m.id, m]))));
 
+// Groups are kept by id like mocks, so a reload updates them in place: their rows
+// are not rebuilt (a name being typed in one stays put).
+const [groupState, setGroupState] = createStore<{ list: Group[] }>({ list: [] });
+export const groups = () => groupState.list;
+
 export async function loadMocks() {
-  const list = (await api<{ mocks: Mock[] }>('/api/mocks'))?.mocks ?? [];
-  // reconcile keeps unchanged mocks as they are, so their rows do not re-render
-  setMockState('list', reconcile(list, { key: 'id' }));
+  const r = await api<{ mocks: Mock[]; groups?: Group[] }>('/api/mocks');
+  showMocks(r?.mocks ?? [], r?.groups ?? []);
+}
+
+/** Shows a list of mocks and groups, e.g. a new arrangement before the server confirms it. */
+export function showMocks(list: Mock[], gs: Group[]) {
+  batch(() => {
+    // reconcile keeps unchanged mocks as they are (and moves them), so their rows do not re-render
+    setMockState('list', reconcile(list, { key: 'id' }));
+    setGroupState('list', reconcile(gs, { key: 'id' }));
+  });
 }
 
 /** Shows "mock: <name>" for a rule key such as "ui/m3". */
@@ -81,8 +94,6 @@ export { flowIds };
 /** The latest summary of a flow; reactive. */
 export const flow = (id: string): FlowSummary | undefined => flowSigs.get(id)?.[0]();
 
-let clearedSeq = -1; // "Clear view" hides everything up to here, now and in later snapshots
-let maxSeq = -1;
 let flowGen = 0;
 // Flows updated live since the last (re)connect: a snapshot must not overwrite them with older data.
 let fresh = new Set<string>();
@@ -95,9 +106,8 @@ export function upsertFlows(list: FlowSummary[], fromSnapshot = false) {
   batch(() =>
     untrack(() => {
       for (const f of list) {
-        if (!f?.id || f.seq <= clearedSeq || (fromSnapshot && fresh.has(f.id))) continue;
+        if (!f?.id || (fromSnapshot && fresh.has(f.id))) continue;
         if (!fromSnapshot) fresh.add(f.id);
-        maxSeq = Math.max(maxSeq, f.seq);
         const sig = flowSigs.get(f.id);
         if (f.state === 'done' && sig?.[0]().state !== 'done' && usesDashboardMock(f)) refreshMocks(); // hit counts changed
         if (sig) {
@@ -126,32 +136,63 @@ export const upsertFlow = (f: FlowSummary, fromSnapshot = false) => upsertFlows(
 
 export async function loadFlows() {
   const gen = ++flowGen;
-  const since = clearedSeq >= 0 ? `&since=${clearedSeq}` : '';
-  const r = await api<{ flows: FlowSummary[] }>(`/api/flows?limit=${MAX_ROWS}${since}`);
+  const r = await api<{ flows: FlowSummary[] }>(`/api/flows?limit=${MAX_ROWS}`);
   if (gen === flowGen) upsertFlows(r?.flows ?? [], true); // else a newer load is on its way
 }
 
-function dropAllFlows() {
-  setFlowIds([]);
-  flowSigs.clear();
-  fresh = new Set();
-  setSelectedFlow(null);
-  setMockThis(false);
+/**
+ * Empties the table. With keepPinned (after a Clear), pinned flows stay: mock
+ * keeps them too. A mock being typed from the open flow ("Mock this") keeps
+ * that flow and its editor, unless dropEditing: the traffic may have been
+ * cleared from elsewhere (the CLI, Claude) while someone was typing.
+ */
+export function forgetFlows(dropEditing = true, keepPinned = false) {
+  batch(() => {
+    const editing = !dropEditing && mockThis() ? selectedFlow() : null;
+    const keep = untrack(() => flowIds().filter((id) => id === editing || (keepPinned && flow(id)?.pinned)));
+    const kept = keep.map((id) => [id, flowSigs.get(id)!] as const);
+    flowSigs.clear();
+    fresh = new Set();
+    for (const [id, sig] of kept) flowSigs.set(id, sig);
+    setFlowIds(keep);
+    const sel = untrack(selectedFlow);
+    if (!sel || !keep.includes(sel)) {
+      setSelectedFlow(null);
+      setMockThis(false);
+    }
+  });
 }
 
-export function clearView() {
-  batch(() => {
-    clearedSeq = maxSeq;
-    dropAllFlows();
-  });
+/** Pins or unpins a flow: mock keeps pinned flows through Clear and new traffic. */
+export async function pinFlow(id: string, pinned: boolean) {
+  const f = await api<FlowSummary>(`/api/flows/${encodeURIComponent(id)}/pin`, { pinned });
+  if (f) upsertFlow(f);
+}
+
+/**
+ * "Clear": deletes the captured traffic from mock's log, for every client (the
+ * CLI and Claude's tools too). Pinned flows stay; requests still in progress
+ * stay too, and come back
+ * with the reload that follows. Every dashboard, this one included, empties
+ * on the "cleared" event; this one also does so at once.
+ */
+export async function clearTraffic() {
+  const sel = selectedFlow();
+  if (!(sel && flow(sel)?.pinned) && !discardMock()) return; // a pinned flow stays, and so does its editor
+  await api<{ cleared: number }>('/api/flows', undefined, 'DELETE');
+  await api<{ cleared: number }>('/api/flows', undefined, 'DELETE');
+  trafficCleared(true);
+}
+
+function trafficCleared(here: boolean) {
+  forgetFlows(here, true);
+  guard(loadFlows());
 }
 
 /** A new `mock serve` numbers flows and held ids from 1 again: start over. */
 function serverRestarted() {
   batch(() => {
-    clearedSeq = -1;
-    maxSeq = -1;
-    dropAllFlows();
+    forgetFlows();
     forgetHeld();
   });
   [loadFlows(), loadPending()].forEach(guard);
@@ -163,7 +204,7 @@ export const [selectedFlow, setSelectedFlow] = createSignal<string | null>(null)
 export const [mockThis, setMockThis] = createSignal(false);
 export const [detailTab, setDetailTab] = createSignal<'req' | 'resp' | 'diff'>('req');
 export const [mockDialog, setMockDialog] = createSignal<Partial<Mock> | null>(null);
-export const [filters, setFilters] = createStore({ q: '', hidePass: false, hideStatic: true, autoscroll: true });
+export const [filters, setFilters] = createStore({ q: '', hidePass: false, hideStatic: true, autoscroll: true, pinnedOnly: false });
 
 const discardMock = () => !mockThis() || confirm('Discard the mock you are editing?');
 
@@ -218,7 +259,10 @@ export function flush() {
   batch(() => {
     for (const ev of q) {
       if (ev.type === 'flow') latest.set(ev.data.id, ev.data);
-      else apply(ev);
+      else if (ev.type === 'cleared') {
+        latest.clear(); // updates from before the clear belong to deleted flows
+        trafficCleared(false);
+      } else apply(ev);
     }
     upsertFlows([...latest.values()]);
   });
@@ -253,7 +297,7 @@ let everOpen = false;
 
 export function connect() {
   const es = new EventSource('/api/events');
-  for (const t of ['flow', 'held', 'released', 'mocks', 'status', 'change']) {
+  for (const t of ['flow', 'held', 'released', 'mocks', 'status', 'change', 'cleared']) {
     es.addEventListener(t, (e) => {
       try {
         enqueue({ type: t, data: JSON.parse((e as MessageEvent).data || '{}') });

@@ -62,3 +62,106 @@ func TestUpdatesAreCoalesced(t *testing.T) {
 		t.Errorf("last event state = %q, want done (a coalesced update overtook it)", last.State)
 	}
 }
+
+// Clear deletes finished flows and their bodies; a flow still in progress stays
+// and can still finish.
+func TestClearKeepsFlowsInProgress(t *testing.T) {
+	bus := events.NewBus()
+	ch, cancel := bus.Subscribe(100)
+	defer cancel()
+	l := New(bus)
+	done := l.Begin(httptest.NewRequest("GET", "https://h/done", nil))
+	l.Finish(done, func(f *Flow) { f.Response = &httpmsg.Snap{Body: make([]byte, 1000)} })
+	active := l.Begin(httptest.NewRequest("GET", "https://h/slow", nil))
+
+	if n := l.Clear(); n != 1 {
+		t.Fatalf("Clear() = %d, want 1", n)
+	}
+	if _, ok := l.Get(done.ID); ok {
+		t.Error("a finished flow survived Clear")
+	}
+	if l.bytes != 0 {
+		t.Errorf("cleared bodies still counted: %d bytes", l.bytes)
+	}
+	if list, _ := l.List(0, 0); len(list) != 1 || list[0].ID != active.ID {
+		t.Fatalf("after Clear: %+v, want only the flow in progress", list)
+	}
+	l.Finish(active, nil)
+	if d, ok := l.Get(active.ID); !ok || d.State != "done" {
+		t.Error("the flow in progress could not finish after Clear")
+	}
+	// Seq keeps counting, so "since" queries stay valid.
+	if next := l.Begin(httptest.NewRequest("GET", "https://h/next", nil)); next.Seq != 3 {
+		t.Errorf("seq after Clear = %d, want 3", next.Seq)
+	}
+	var cleared bool
+	for len(ch) > 0 {
+		if ev := <-ch; ev.Type == "cleared" {
+			cleared = ev.Data.(map[string]int)["cleared"] == 1
+		}
+	}
+	if !cleared {
+		t.Error("no cleared event for dashboards")
+	}
+}
+
+// Pinned flows survive Clear and a flood of new traffic; there is a limit.
+func TestPinnedFlowsStay(t *testing.T) {
+	bus := events.NewBus()
+	ch, cancel := bus.Subscribe(10000)
+	defer cancel()
+	l := New(bus)
+	keep := l.Begin(httptest.NewRequest("GET", "https://h/keep", nil))
+	l.Finish(keep, nil)
+	if s, found, err := l.Pin("1", true); err != nil || !found || !s.Pinned {
+		t.Fatalf("Pin = %+v %v %v", s, found, err)
+	}
+	if _, found, _ := l.Pin("999", true); found {
+		t.Error("pinned a flow that is not in the log")
+	}
+	var pinEvent bool
+	for len(ch) > 0 {
+		if ev := <-ch; ev.Type == "flow" && ev.Data.(Summary).Pinned {
+			pinEvent = true
+		}
+	}
+	if !pinEvent {
+		t.Error("dashboards were not told about the pin")
+	}
+
+	for i := 0; i < Capacity+20; i++ { // enough new traffic to push out everything unpinned
+		f := l.Begin(httptest.NewRequest("GET", "https://h/new", nil))
+		l.Finish(f, nil)
+	}
+	if _, ok := l.Get(keep.ID); !ok {
+		t.Fatal("new traffic pushed out a pinned flow")
+	}
+	if list, _ := l.List(0, 0); len(list) != Capacity+1 {
+		t.Errorf("%d flows kept, want %d unpinned plus the pinned one", len(list), Capacity)
+	}
+
+	l.Clear()
+	if list, _ := l.List(0, 0); len(list) != 1 || list[0].ID != keep.ID {
+		t.Fatalf("after Clear: %+v, want only the pinned flow", list)
+	}
+	l.Pin(keep.ID, false)
+	if l.Clear(); l.Pinned() != 0 {
+		t.Error("pin count off after unpinning")
+	}
+	if list, _ := l.List(0, 0); len(list) != 0 {
+		t.Error("an unpinned flow survived Clear")
+	}
+
+	// At most MaxPinned.
+	for i := 0; i < MaxPinned+1; i++ {
+		f := l.Begin(httptest.NewRequest("GET", "https://h/p", nil))
+		l.Finish(f, nil)
+		_, _, err := l.Pin(f.ID, true)
+		if i < MaxPinned && err != nil {
+			t.Fatalf("pin %d: %v", i, err)
+		}
+		if i == MaxPinned && err != ErrTooManyPins {
+			t.Fatalf("pin %d: err = %v, want ErrTooManyPins", i, err)
+		}
+	}
+}

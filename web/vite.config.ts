@@ -17,6 +17,9 @@ export default defineConfig({
     emptyOutDir: false,
     target: 'es2022',
     modulePreload: { polyfill: false },
+    // The body editor (CodeMirror + its languages, ~525 kB) is one lazy chunk,
+    // fetched once the page is idle; it is never on the startup path.
+    chunkSizeWarningLimit: 600,
   },
   server: {
     host: '127.0.0.1',

@@ -6,7 +6,7 @@ import { latestHost, mockDialog, refreshMocks, setMockDialog } from '../store';
 import { guard, toast } from '../toast';
 import type { Mock, MockKind } from '../types';
 import { formFromMock, inputFromForm, mockName } from '../util';
-import { MatchFields, PauseFields, RequestFields, ResponseFields } from './fields';
+import { GroupSelect, MatchFields, PauseFields, RequestFields, ResponseFields } from './fields';
 import { deleteMock } from './MocksPanel';
 
 const KINDS: [MockKind, string, string][] = [
@@ -43,7 +43,13 @@ function MockDialog(props: { init: Partial<Mock> }) {
   };
 
   return (
-    <dialog ref={dlg} class="dlg" aria-label="Mock editor" onClose={() => setMockDialog(null)}>
+    <dialog
+      ref={dlg}
+      class="dlg"
+      aria-label="Mock editor"
+      // "close" arrives a moment after close(): by then another dialog may be open, so only clear our own.
+      onClose={() => mockDialog() === props.init && setMockDialog(null)}
+    >
       <div class="mform">
         <div class="ehead">
           <b class="grow">{editing ? `Edit mock ${init.id}` : 'New mock'}</b>
@@ -62,6 +68,7 @@ function MockDialog(props: { init: Partial<Mock> }) {
             </For>
           </div>
           <input class="grow" placeholder="label (optional)" aria-label="Label" value={form.label} onInput={(e) => setForm('label', e.currentTarget.value)} />
+          <GroupSelect form={form} setForm={setForm} />
         </div>
         <MatchFields form={form} setForm={setForm} />
         <div class="mform">
