@@ -1,4 +1,9 @@
-# mockctl
+<p align="center">
+ <img width="120" height="120" alt="mocking-bird" src="https://github.com/user-attachments/assets/89db20ab-f73d-4fdd-812c-0a872a55958d" />
+</p>
+
+# Mockingbird
+``` Let me know if you would like me to adjust any other visual detail!
 
 An HTTP(S) mocking proxy with a web dashboard and a CLI (`mock`). You create **mocks** in the dashboard or the CLI, and each can be switched on and off. They are stored inline, with no mock files to manage. A mock does one of three things:
 
