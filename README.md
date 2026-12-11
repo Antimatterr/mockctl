@@ -4,7 +4,7 @@
  <img width="120" height="120" alt="mocking-bird" src="https://github.com/user-attachments/assets/89db20ab-f73d-4fdd-812c-0a872a55958d" />
 </p>
 
-# mockctl
+# Mockingbird
 
 **Mock, rewrite and pause real HTTPS traffic on your Mac, from a web dashboard, a CLI, or Claude Code.**
 
